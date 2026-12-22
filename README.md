@@ -1,5 +1,21 @@
 # CA360 AI — One Workspace. Smarter CA Practice.
 
+## CSV Desk local preview
+
+The [CSV Desk](csv-desk/README.md) lives in its own folder on this branch. It runs independently of the root web app and includes a prebuilt UI. Use synthetic data only. Demo login does not protect the unencrypted local database.
+
+From the repository root with Python 3.11 or newer, run this in PowerShell.
+
+```powershell
+py -3 -I .\csv-desk --offline
+```
+
+Keep PowerShell open and visit [GST Reconciliation](http://127.0.0.1:43168/app/gst). Select **Synthetic Quick sample**, **FY 2026–27** and **November**. Choose **Load practice pair**, confirm the synthetic inputs and select **Run Reconciliation**. Expect four exceptions and a ₹3,925.51 taxable value gap. To test edits, upload copies of [Practice-Books.csv](csv-desk/practice/Practice-Books.csv) and [Practice-2B.csv](csv-desk/practice/Practice-2B.csv).
+
+The CSV Desk source, local server and tests are under `csv-desk/`. The original project instructions follow.
+
+---
+
 > HackNorth 2026 | AI-Assisted Chartered Accountancy Workspace
 
 CA360 AI combines a React + TypeScript + Vite frontend (`src/`) with a Python 3.12 + FastAPI + SQLAlchemy 2.x + SQLite backend (`app/`) for Indian CA practices: client management, document validation, exact paise/Decimal GST reconciliation, 4-layer duplicate detection, human-in-the-loop review workflows, deterministic fallback AI assistance, and JSON/CSV/PDF working paper reports.

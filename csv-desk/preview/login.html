@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Team sign in · CA360 AI</title>
+<link rel="stylesheet" href="/login.css">
+</head>
+<body>
+<main>
+  <a class="brand" href="/" aria-label="CA360 AI home">
+    <span class="brand-mark" aria-hidden="true">✓</span>
+    <span>CA360 <span class="brand-ai">AI</span></span>
+  </a>
+  <div class="demo-note" role="note">SYNTHETIC DEMO · NO AUTHENTICATION</div>
+  <h1>Team sign in</h1>
+  <p class="intro">Enter the temporary demonstration workspace. No password or personal information is required.</p>
+  <div class="fields">
+    <label for="username">Username</label>
+    <input id="username" value="team" readonly autocomplete="off">
+    <label for="password">Password</label>
+    <input id="password" type="password" placeholder="Not required for this demo" disabled autocomplete="off" aria-describedby="password-hint">
+    <p class="hint" id="password-hint">The password field is disabled. This page does not verify identity or collect credentials.</p>
+  </div>
+  <a class="primary" href="/app">Sign in to demo workspace <span aria-hidden="true">→</span></a>
+  <footer>
+    <a href="/app/gst">Open GST demo without signing in</a>
+    <a class="back" href="/">Back to welcome</a>
+  </footer>
+</main>
+</body>
+</html>
