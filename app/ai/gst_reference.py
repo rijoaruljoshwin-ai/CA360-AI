@@ -271,9 +271,12 @@ def answer(question):
         "sources": [],
     }
     if re.search(
-        r"\b(rate|rates|penalty|interest|deadline|eligible|eligibility|refund|notification|section|gstin|amount|today|latest|fy|20\d\d)\b|due date",
+        r"\b(rates?|penalt(?:y|ies)|interest|deadlines?|eligible|eligibility|refunds?|notifications?|sections?|gstin|amount|today|latest|fy|fees?|thresholds?|turnover|limits?|slabs?|compulsory|applicability|exemptions?|20\d\d)\b|due date",
         q,
     ):
+        return fallback
+    forms = set(re.findall(r"\b(?:[123][ab]|(?:gstr *)?9 *c|ais|tis|pmt *0?9)\b", q))
+    if len(forms) > 1:
         return fallback
     candidates = [
         k

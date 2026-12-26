@@ -67,6 +67,14 @@ def main():
 
                 staff = page_for("clerk", 390)
                 staff.locator("#import summary").click()
+                staff.locator("[name=period]").fill("2027-04")
+                staff.locator("#refresh").click()
+                expect(staff.locator("#refresh")).to_be_enabled()
+                expect(staff.locator("[name=period]")).to_have_value("2027-04")
+                staff.locator("[name=period]").fill("2026-11")
+                staff.locator("[name=month]").evaluate(
+                    "(input) => input.value = '2026-10'"
+                )
                 staff.locator("[name=books]").set_input_files(
                     SAMPLES / "purchase_register_nov2026.csv"
                 )
@@ -78,6 +86,7 @@ def main():
                 assert staff.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
+                expect(staff.locator("[name=month]")).to_have_value("2026-11")
                 draft = "Please verify the invoice against the purchase register."
                 form = staff.locator("#findings form").first
                 form.locator("textarea").fill(draft)

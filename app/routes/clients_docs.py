@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 import uuid
 from pathlib import Path
-from app.security.scope import directory, file_within
+from app.security.scope import actor, directory, file_within
+from app.routes.tax_period import financial_year as period_year
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -277,12 +278,19 @@ async def upload_and_check_document(
     client_id: str = Form("c1"),
     expected_period: Optional[str] = Form(None),
     period: Optional[str] = Form(None),
-    financial_year: str = Form("2026-27"),
+    financial_year: Optional[str] = Form(None),
     document_category: Optional[str] = Form(None),
     file: UploadFile = File(...),
 ):
     db.ensure_initialized()
     resolved_period = (period or expected_period or "Nov 2026").strip()
+    if actor():
+        derived = period_year(resolved_period)
+        if financial_year and financial_year != derived:
+            raise HTTPException(400,"Financial year does not match the tax period.")
+        financial_year = derived
+    else:
+        financial_year = financial_year or "2026-27"
     content = await file.read()
     filename = validate_upload_basics(file.filename, content, ALLOWED_EXTENSIONS)
 

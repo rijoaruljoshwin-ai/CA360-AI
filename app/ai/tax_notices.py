@@ -35,14 +35,31 @@ def parse(page):
             continue
         posted = datetime.strptime(date[1], "%d-%b-%Y").date().isoformat()
         text = " ".join(html.unescape(re.sub("<[^>]*>", " ", body[1])).split())
-        refs = re.findall(r"Notification\s+No\.?\s*(\d{1,4}/20\d\d)\b", text, re.IGNORECASE)
+        refs = re.findall(
+            r"Notification\s+No\.?\s*(\d{1,4}/20\d\d)\b", text, re.IGNORECASE
+        )
         if not refs:
             continue
-        ref = refs[-1]
+        # A corrigendum often also names the earlier notification.
+        # Only accept an ambiguous row if one official PDF identifies it.
+        identifiers = set(refs)
+        if len(identifiers) > 1:
+            linked = re.findall(
+                r'href="https?://(?:www|wwwnew)\.incometax\.gov\.in/iec/foportal/sites/default/files/'
+                r'[0-9]{4}-[0-9]{2}/notification-no-(\d{1,4})-(20\d\d)\.pdf#*"',
+                body[1],
+                re.IGNORECASE,
+            )
+            identifiers &= {f"{number}/{year}" for number, year in linked}
+            if len(identifiers) != 1:
+                continue
+        ref = identifiers.pop()
         if any(item["ref"] == ref for item in rows):
             continue
         terms = re.findall(
-            r"\b(?:Form|Rule|Section)\s+(?:No\.?\s*)?\d{1,4}[A-Z]?\b", text, re.IGNORECASE
+            r"\b(?:Form|Rule|Section)\s+(?:No\.?\s*)?\d{1,4}[A-Z]?\b",
+            text,
+            re.IGNORECASE,
         )
         label = (
             LABELS.get(ref)
@@ -82,11 +99,12 @@ class NoticeFeed:
                     rows = fetch()
                     if rows[0]["posted"] < self.saved["rows"][0]["posted"]:
                         raise ValueError("Older upstream listing")
+                    # Reject partial parses that silently drop most of a known listing.
+                    if len(rows) * 2 < len(self.saved["rows"]):
+                        raise ValueError("Incomplete upstream listing")
                     self.saved = {
                         "rows": rows,
-                        "checked": datetime.now(UTC).isoformat(
-                            timespec="seconds"
-                        ),
+                        "checked": datetime.now(UTC).isoformat(timespec="seconds"),
                     }
                     self.failed = False
                     mode = "refreshed"

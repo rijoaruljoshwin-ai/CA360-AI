@@ -1210,8 +1210,9 @@ def list_reconciliation_runs(
             clauses.append("client_id = ?")
             params.append(client_id)
         if period:
-            clauses.append("LOWER(TRIM(period)) = ?")
-            params.append(_norm_period(period))
+            aliases = _document_period_aliases(period)
+            clauses.append(f"LOWER(TRIM(period)) IN ({','.join('?' for _ in aliases)})")
+            params.extend(aliases)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = c.execute(f"SELECT * FROM reconciliation_runs {where} ORDER BY created_at DESC, rowid DESC", params).fetchall()
         return [_row_to_recon(r) for r in rows]
@@ -1291,8 +1292,9 @@ def list_findings(
             clauses.append("client_id = ?")
             params.append(client_id)
         if period:
-            clauses.append("LOWER(TRIM(period)) = ?")
-            params.append(_norm_period(period))
+            aliases = _document_period_aliases(period)
+            clauses.append(f"LOWER(TRIM(period)) IN ({','.join('?' for _ in aliases)})")
+            params.extend(aliases)
         if run_id:
             clauses.append("reconciliation_run_id = ?")
             params.append(run_id)

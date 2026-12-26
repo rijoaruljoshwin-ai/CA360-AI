@@ -47,15 +47,8 @@ def build_report_payload(client_id: str, report_type: str, period: Optional[str]
         raise ValueError("Client not found")
     target_period = period or client["financial_period"]
     # Legacy demo records use abbreviated months, newer imports use YYYY-MM.
-    periods = {target_period}
-    for pattern in ("%Y-%m", "%b %Y", "%B %Y"):
-        try:
-            month = datetime.strptime(target_period, pattern)
-            periods.update(month.strftime(fmt) for fmt in ("%Y-%m", "%b %Y", "%B %Y"))
-            break
-        except ValueError:
-            continue
-    docs = [d for d in db.list_documents(client_id=client_id) if d.get("period") in periods]
+    periods = db._document_period_aliases(target_period)
+    docs = db.list_documents(client_id=client_id,period=target_period)
     recs = db.list_reconciliation_runs(client_id=client_id, period=target_period)
     latest_rec = recs[0] if recs else None
     findings = db.list_findings(client_id=client_id, period=target_period)
@@ -63,7 +56,7 @@ def build_report_payload(client_id: str, report_type: str, period: Optional[str]
     tasks = db.list_tasks(client_id=client_id)
     with db.transaction() as conn:
         conn.execute("BEGIN")
-        reviews = [r for r in db.list_reviews(client_id=client_id,conn=conn) if r.get("period") in periods]
+        reviews = [r for r in db.list_reviews(client_id=client_id,conn=conn) if db._norm_period(r.get("period")) in periods]
         if workspace() is not None:
             authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
             for review in reviews:
@@ -74,7 +67,7 @@ def build_report_payload(client_id: str, report_type: str, period: Optional[str]
     approvals = []
     for item in db.list_approvals(client_id=client_id):
         run_id, sep, month = (item.get("evidence_ref") or "").partition(" • ")
-        if not sep or month not in periods or not run_id:
+        if not sep or db._norm_period(month) not in periods or not run_id:
             continue
         approvals.append(item)
         reviews.append({

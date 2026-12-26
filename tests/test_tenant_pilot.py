@@ -225,13 +225,24 @@ class TenantPilotTests(unittest.TestCase):
             json={
                 "client_id": cid,
                 "report_type": "GST_RECONCILIATION",
-                "period": "Nov 2026",
+                "period": "2026-11",
                 "format": "CSV",
             },
         )
         self.assertEqual(rep.status_code, 200, rep.text)
         url = rep.json()["download_url"]
         self.assertEqual(reviewer.get(url).status_code, 200)
+        self.assertIn("INV-002", reviewer.get(url).text)
+        self.assertEqual(rep.json()["report"]["data"]["reconciliation"]["id"], run_id)
+        for period, present in [
+            ("November 2026", True),
+            ("2025-11", False),
+            ("2026-10", False),
+        ]:
+            result = staff.get(
+                "/api/findings", params={"client_id": cid, "period": period}
+            )
+            self.assertEqual(bool(result.json()["findings"]), present)
         self.assertEqual(beta.get(url).status_code, 404)
         self.assertEqual(
             beta.post("/api/reports/generate", json={"client_id": cid}).status_code, 404
@@ -304,6 +315,53 @@ class TenantPilotTests(unittest.TestCase):
         self.assertEqual(
             len(next(r for r in results if r.status_code == 200).json()["decisions"]), 1
         )
+
+    def test_period_and_empty_run(self):
+        staff = self.client("alpha-staff")
+        empty = staff.post(
+            "/api/reconciliation/run", data={"client_id": "c1", "period": "2027-04"}
+        )
+        self.assertEqual(empty.status_code, 400)
+        docs = []
+        for name, category in [
+            ("purchase_register_nov2026.csv", "PURCHASE_REGISTER"),
+            ("gstr2b_export_nov2026.csv", "GSTR_2B"),
+        ]:
+            data = {
+                "client_id": "c1",
+                "period": "2027-04",
+                "document_category": category,
+            }
+            content = (
+                (ROOT / "sample_data" / name)
+                .read_bytes()
+                .replace(b"Nov 2026", b"Apr 2027")
+                .replace(b"2026-11", b"2027-04")
+            )
+            upload = {"file": (name, content, "text/csv")}
+            for invalid in ({"financial_year": "2026-27"}, {"period": "2027-13"}):
+                self.assertEqual(
+                    staff.post(
+                        "/api/documents/upload", data={**data, **invalid}, files=upload
+                    ).status_code,
+                    400,
+                )
+            result = staff.post("/api/documents/upload", data=data, files=upload)
+            doc = result.json()["document"]
+            self.assertEqual(doc["financial_year"], "2027-28")
+            docs.append(doc["id"])
+        run = staff.post(
+            "/api/reconcile/gst",
+            json={
+                "client_id": "c1",
+                "period": "2027-04",
+                "purchase_document_id": docs[0],
+                "gstr2b_document_id": docs[1],
+            },
+        )
+        self.assertEqual(run.status_code, 200, run.text)
+        stored = staff.get("/api/reconcile/" + run.json()["run_id"]).json()
+        self.assertEqual(stored["financial_year"], "2027-28")
 
     def test_parallel_scope_and_reset(self):
         # Independent clients with identical identifiers can hold different values.

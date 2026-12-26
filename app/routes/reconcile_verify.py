@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.accounting.reconciliation import reconcile_gst_records, run_demo_reconciliation
 from app.database import db
 from app.security.scope import actor
+from app.routes.tax_period import financial_year
 from app.documents.extractor import TABULAR_EXTENSIONS, extract_document_data
 from app.documents.verification import VERIFICATION_DISCLAIMER, run_verification_for_client
 from app.routes.clients_docs import validate_upload_basics
@@ -103,7 +104,7 @@ def reconcile_by_document_ids(body: ReconcileGstRequest):
     rec = reconcile_gst_records(pr_rows, g2b_rows, client_id=body.client_id, period=body.period)
     rec["purchase_document_id"] = pr_doc["id"]
     rec["gstr2b_document_id"] = g2b_doc["id"]
-    rec["financial_year"] = client["financial_year"]
+    rec["financial_year"] = financial_year(body.period) if actor() else client["financial_year"]
 
     with db.transaction() as conn:
         db.save_reconciliation_run(rec, conn=conn)
@@ -172,6 +173,8 @@ async def run_reconciliation(
     if not db.get_client(client_id):
         raise HTTPException(status_code=404, detail="Client not found")
 
+    if actor() and (not purchase_register or not gstr_2b or use_demo_data):
+        raise HTTPException(400,"Provide both source files without the demo flag.")
     if use_demo_data or (purchase_register is None and gstr_2b is None):
         rec = run_demo_reconciliation(client_id=client_id, period=period)
     else:
@@ -193,7 +196,7 @@ async def run_reconciliation(
 
     with db.transaction() as conn:
         client = db.get_client(client_id, conn=conn)
-        rec["financial_year"] = client["financial_year"]
+        rec["financial_year"] = financial_year(period) if actor() else client["financial_year"]
         db.save_reconciliation_run(rec, conn=conn)
         _persist_reconciliation_findings(rec, client_id, period, conn=conn)
 

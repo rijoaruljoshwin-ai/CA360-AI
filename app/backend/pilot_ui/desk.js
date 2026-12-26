@@ -26,7 +26,9 @@ function clearRows() {
   $("guidance").replaceChildren();
   reviews = []; findings = [];
   for (const id of ["reviews","findings","events"]) $(id).replaceChildren();
+  const month = $("compare").elements.period.value;
   $("compare").reset();
+  $("compare").elements.period.value = month;
 }
 function lock() {
   generation++;
@@ -35,6 +37,8 @@ function lock() {
   $("notice-list").replaceChildren();
   $("checked").textContent = "";
   noticeRows = [];
+  $("compare").reset();
+  $("report").reset();
   session = null;
   clearRows();
   $("desk").hidden = true;
@@ -222,6 +226,7 @@ $("compare").onsubmit = event => {
     const gstr2b_document_id = await upload("tax","GSTR_2B");
     const result = await api("reconcile/gst",{client_id,period,purchase_document_id,gstr2b_document_id});
     await refresh();
+    $("report").elements.month.value = period;
     return "Run " + result.run_id + " · Exceptions found " + result.summary.total_exceptions;
   });
 };
