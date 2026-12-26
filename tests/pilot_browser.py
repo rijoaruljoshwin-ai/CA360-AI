@@ -115,10 +115,17 @@ def main():
                 staff.locator("#refresh").click()
                 expect(staff.locator("#login")).to_be_visible()
                 expect(staff.locator("#reviews")).to_be_empty()
+                reviewer.locator("#reference summary").click()
+                reviewer.locator("#ask input").fill("Is GSTR-1A optional?")
+                reviewer.locator("#ask button").click()
+                expect(reviewer.locator("#guidance a")).to_have_attribute(
+                    "href", "https://tutorial.gst.gov.in/userguide/returns/GSTR_1.htm"
+                )
                 switched = reviewer.context.new_page()
                 sign_in(switched, "manager", url)
                 expect(reviewer.locator("#login")).to_be_visible()
                 expect(reviewer.locator("#reviews")).to_be_empty()
+                expect(reviewer.locator("#guidance")).to_be_empty()
                 switched.locator("#logout").click()
                 expect(switched.locator("#login")).to_be_visible()
                 # Return to the original firm and verify an explicit sign-out too.

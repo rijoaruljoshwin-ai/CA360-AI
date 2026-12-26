@@ -22,6 +22,8 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  $("ask").reset();
+  $("guidance").replaceChildren();
   reviews = []; findings = [];
   for (const id of ["reviews","findings","events"]) $(id).replaceChildren();
   $("compare").reset();
@@ -267,3 +269,25 @@ async function checkAccess() {
 setInterval(checkAccess, 30000);
 document.addEventListener("visibilitychange",checkAccess);
 window.addEventListener("focus",checkAccess);
+
+$("ask").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const panel = $("guidance");
+    panel.replaceChildren();
+    const question = new FormData($("ask")).get("question");
+    const result = await api("reference/gst",{question});
+    if (question !== $("ask").elements.question.value) return "Search again for the edited question.";
+    if (result.title) panel.append(node("h3",result.title));
+    panel.append(node("p",result.answer));
+    for (const source of result.sources) {
+      const link = node("a",source.label);
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      panel.append(link,node("p","Source checked " + source.checked,"meta"));
+    }
+    return result.topic ? "Reference found." : "Outside reference coverage.";
+  });
+};
+$("ask").oninput = () => $("guidance").replaceChildren();

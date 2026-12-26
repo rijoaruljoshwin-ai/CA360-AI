@@ -59,3 +59,13 @@ The endurance test re-creates the application over the same temporary databases.
 ## Before accepting private records
 
 Keep the service on loopback. The pilot seeds sample data. Local storage is unencrypted and the operator can edit the audit database. A firm still needs secure hosting, TLS, identity management with MFA, client assignment rules, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
+
+## Ask CA360 · GST reference
+
+Sign in on port 43170 and expand the GST reference panel. Ask a short English question about a single topic. Examples include “Can I revise a filed GSTR-3B?” and “When do I recompute GSTR-2B after IMS changes?”
+
+The pilot trains a small multinomial Naive Bayes topic classifier in memory on 32 original example questions in app/ai/gst_reference.py. Equal topic priors and Laplace smoothing are used. A matching form and topic cue must agree with the predicted class. The response uses a fixed paraphrase and a GST Portal citation. No client records or user questions enter the training set. The security log stores the actor and match outcome. Opening a citation leaves the offline application.
+
+Coverage is limited to six GST topics. The sources include older advisories. The checked date records retrieval, not legal validity for any tax period. The classifier can misroute questions. Never rely on it for entitlement, filing, deadlines or rates. No general language model weights changed. The legacy assistant is separate.
+
+For updates, check the linked official publication and later amendments, revise the answer and source date, add examples and independent questions, then run tests/test_gst_reference.py and the pilot browser check. The small regression set is not a field accuracy estimate.

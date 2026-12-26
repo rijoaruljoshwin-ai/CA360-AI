@@ -56,6 +56,35 @@ class TenantPilotTests(unittest.TestCase):
     def client(self, user):
         return self.clients[user]
 
+    def test_reference_access_and_privacy(self):
+        endpoint = "/api/reference/gst"
+        question = {"question": "Can I revise GSTR-3B unusual-query-marker?"}
+        with TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as guest:
+            self.assertEqual(guest.post(endpoint, json=question).status_code, 401)
+        staff = self.client("alpha-staff")
+        self.assertEqual(
+            staff.post(
+                endpoint, json=question, headers={"X-CA360-Session": "old"}
+            ).status_code,
+            409,
+        )
+        result = staff.post(endpoint, json=question)
+        self.assertEqual(result.json()["topic"], "revise")
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        for invalid in (
+            {"question": " "},
+            {"question": "x" * 301},
+            {"question": 42},
+            {**question, "client_id": "c1"},
+        ):
+            self.assertEqual(staff.post(endpoint, json=invalid).status_code, 400)
+        log = self.client("alpha-admin").get("/api/security/audit").text
+        self.assertIn("reference.gst", log)
+        self.assertNotIn("unusual-query-marker", log)
+        self.assertNotIn(
+            "reference.gst", self.client("beta-admin").get("/api/security/audit").text
+        )
+
     def test_anonymous_forged_origin_and_unlisted(self):
         c = TestClient(self.app, base_url=ORIGIN)
         self.assertEqual(c.get("/api/dashboard").status_code, 401)

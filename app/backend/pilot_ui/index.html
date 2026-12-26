@@ -20,6 +20,21 @@
 <label>Client<select id="client"></select></label>
 <button id="refresh" class="secondary">Refresh</button>
 </div>
+<details id="reference">
+<summary>Ask CA360 · GST reference</summary>
+<p class="meta">Indian GST Portal guidance. Check current rules for the tax period with a CA. Leave out client details.</p>
+<form id="ask"><label>GST question<input name="question" list="examples" maxlength="300" required autocomplete="off" placeholder="Can I revise a filed GSTR-3B?"></label>
+<datalist id="examples">
+<option value="How do I reconcile GSTR-2B with books?"></option>
+<option value="Can I take ITC twice?"></option>
+<option value="Does GSTR-2B include imported services?"></option>
+<option value="When do I recompute GSTR-2B after IMS changes?"></option>
+<option value="When can I file GSTR-1A?"></option>
+<option value="Can I revise a filed GSTR-3B?"></option>
+</datalist>
+<button>Find guidance</button></form>
+<div id="guidance" aria-live="polite"></div>
+</details>
 <details id="import">
 <summary>Compare purchase register with GSTR-2B</summary>
 <form id="compare">

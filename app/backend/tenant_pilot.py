@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import compile_path
 
+from app.ai.gst_reference import answer as gst_answer
 from app.backend.main import app as legacy
 from app.database import db
 from app.security.scope import firm_scope
@@ -222,6 +223,30 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
                 request.headers.get("x-ca360-session", "").encode(), context.encode()
             ):
                 return response(409, "Session changed. Sign in again.")
+            if path == "/api/reference/gst" and method == "POST":
+                if (
+                    size > 2048
+                    or request.headers.get("content-type") != "application/json"
+                ):
+                    return response(400, "Expected a short JSON question.")
+                payload = await request.json()
+                if not isinstance(payload, dict) or set(payload) != {"question"}:
+                    return response(400, "Provide only a question.")
+                question = payload["question"]
+                if (
+                    not isinstance(question, str)
+                    or not 1 <= len(question.strip()) <= 300
+                ):
+                    return response(400, "Enter a question of up to 300 characters.")
+                reply = gst_answer(question)
+                await run_in_threadpool(
+                    store.audit,
+                    actor,
+                    "reference.gst",
+                    "matched" if reply["topic"] else "unanswered",
+                    secrets.token_hex(12),
+                )
+                return JSONResponse(reply, headers={"Cache-Control": "no-store"})
             if path == "/api/security/logout" and method == "POST":
                 await run_in_threadpool(store.logout, token, actor)
                 result = JSONResponse(
