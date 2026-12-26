@@ -23,7 +23,7 @@ Existing and new staff and reviewer accounts start with no GST desk client acces
 
 The assignment applies to the entire client across tax periods. Revoke access removes that client and invalidates the user's sessions on both authenticated desks. A request already running can finish. Disabling an account clears its assignments. Reactivation requires fresh grants. Changes and the administrator's identity are recorded in the firm security log. Prior exports and previously displayed data cannot be recalled.
 
-This control is specific to the authenticated GST desk on port 43170. The separate CSV Desk on 43169 retains its independent firm-wide synthetic records. No assignments are inferred from display names or task assignees. Local operators with filesystem access remain trusted. This change does not secure the legacy demo.
+This control is specific to the authenticated GST desk on port 43170. The [authenticated CSV Desk](csv-desk/SECURITY-SPRINT3.md) on 43169 has separate assignments. Matching client IDs on different desks do not imply shared access. No assignments are inferred from display names or task assignees. Local operators with filesystem access remain trusted. This change does not secure the legacy demo.
 
 ## Walk through a review
 
@@ -83,3 +83,8 @@ For updates, check the linked official publication and later amendments, revise 
 Open the CBDT notices panel and use Refresh from portal to check https://www.incometax.gov.in/iec/foportal/latest-news. Opening the panel alone reads a saved list. Only the server contacts the fixed public URL, with no client records, queries or credentials. The application limits refresh attempts to one per five minutes per process. Results are held in memory. Restarting restores the bundled 27 December 2026 snapshot. Network or parsing failures retain the last usable list.
 
 This is a partial index of numbered notifications on the first news page. When a description contains multiple notification numbers, the parser requires a unique matching departmental PDF filename or skips that row. An older listing or one with less than half the previous row count keeps the saved list. Smaller omissions remain possible. Check the original publication before using any date, label or reference. The displayed posting date is separate from the check timestamp and legal effective date. The feed does not automatically change the assistant's answers or train it on unreviewed text.
+
+
+## Cross-desk checks
+
+Run `python -m tests.dual_desk_access` with the test dependencies above. Add `--minutes 27` for a longer check. It starts temporary synthetic workspaces, grants the same person different clients on each desk, checks allowed and denied requests concurrently, then tests session revocation from each desk. No existing pilot data is used.

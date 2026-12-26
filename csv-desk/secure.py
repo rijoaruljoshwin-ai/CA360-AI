@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             actor = self.actor()
             if path == "/api/me":
-                return self.respond(200, {**{k: actor[k] for k in ("username","role","name")}, "context":self.context()})
+                return self.respond(200, {**{k: actor[k] for k in ("username","role","name")}, "clients":self.server.security.csv_clients(actor), "context":self.context()})
             if not self.same_context():
                 return self.failure(409, "Session changed. Sign in again.")
             if actor["role"] != "admin":
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Transfer-Encoding") is not None):
             return self.failure(403, "Local JSON requests only.")
         path = self.path
-        if path not in (*ROUTES, "/api/login", "/api/logout"):
+        if path not in (*ROUTES, "/api/login", "/api/logout", "/api/access"):
             return self.failure(404, "Unavailable.")
         try:
             headers = self.headers.get_all("Content-Length", [])
@@ -146,6 +146,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/logout":
                 security.logout(self.token(), actor)
                 return self.respond(200, {"ok":True}, cookie=self.cookie("",0))
+            if path == "/api/access":
+                if actor["role"] != "admin":
+                    security.audit(actor,"csv.access","denied",secrets.token_hex(12))
+                    return self.failure(403,"Administrator access required.")
+                if set(data) not in ({"client"},{"client","username","grant"}) or ("username" in data and not isinstance(data["username"],str)):
+                    raise ValueError()
+                return self.respond(200,{"users":security.csv_access(actor,**data)})
             area = ROUTES[path]
             action = data.get("action")
             if not isinstance(action,str) or action not in ACTIONS[area]:
@@ -158,6 +165,9 @@ class Handler(BaseHTTPRequestHandler):
             # Log only validated internal scope identifiers; never raw payloads.
             target = "/".join(str(data.get(k,"")) for k in ("client","period","run","finding")
                               if isinstance(data.get(k),str) and re.fullmatch(r"(?:c[123]|20\d{2}-\d{2}|(?:rec|csv|F)-[A-Fa-f0-9-]{1,40})",data[k]))
+            if data.get("client") not in security.csv_clients(actor):
+                security.audit(actor,event,"denied",rid,target)
+                return self.failure(403,"Client unavailable.")
             if not permitted(actor["role"], area, action):
                 security.audit(actor,event,"denied",rid,target)
                 return self.failure(403,"Role does not permit this action.")
@@ -173,6 +183,9 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError()
                         data = dict(data, detail="CA-00 · "+data["detail"])
                     result = cases.handle(data, ROOT, security.database(actor), authenticated_actor=actor["username"])
+            except cases.IndependentReviewRequired:
+                security.audit(actor,event,"denied",rid,target)
+                return self.failure(403,"Verified evidence and an independent reviewer are required.")
             except (csvdesk.Stale, cases.Conflict):
                 security.audit(actor,event,"conflict",rid,target)
                 return self.failure(409,"Saved workspace changed. Reload before retrying.")

@@ -38,6 +38,9 @@ def token_digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+CSV_CLIENTS = ("c1", "c2", "c3")
+
+
 class Security:
     def __init__(self, root):
         self.root = Path(root)
@@ -53,6 +56,11 @@ class Security:
                     salt BLOB NOT NULL, password BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS disabled_accounts(
                     username TEXT PRIMARY KEY REFERENCES users(username));
+                CREATE TABLE IF NOT EXISTS csv_assignments(
+                    firm TEXT NOT NULL REFERENCES firms(id),
+                    username TEXT NOT NULL REFERENCES users(username),
+                    client TEXT NOT NULL CHECK(client IN ('c1','c2','c3')),
+                    PRIMARY KEY(firm,username,client));
                 CREATE TABLE IF NOT EXISTS sessions(
                     digest TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users(username),
                     expires INTEGER NOT NULL);
@@ -95,6 +103,44 @@ class Security:
             db.execute("INSERT INTO users VALUES(?,?,?,?,?)", (username, firm_id, role, salt, digest))
             self._audit(db, firm_id, username, "account.provisioned", "success", secrets.token_hex(12))
 
+    def csv_clients(self, actor):
+        if actor["role"] == "admin":
+            return list(CSV_CLIENTS)
+        with self.connect() as db:
+            return [row[0] for row in db.execute(
+                "SELECT client FROM csv_assignments WHERE firm=? AND username=? ORDER BY client",
+                (actor["firm"],actor["username"])) if row[0] in CSV_CLIENTS]
+
+    def csv_access(self,actor,client,username=None,grant=None):
+        if actor["role"] != "admin":
+            raise Denied()
+        if client not in CSV_CLIENTS:
+            raise ValueError()
+        with self.connect() as db:
+            firm = actor["firm"]
+            if username is not None:
+                if not isinstance(username,str) or type(grant) is not bool:
+                    raise ValueError()
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("""SELECT 1 FROM users WHERE firm=? AND username=?
+                    AND role IN ('staff','reviewer') AND username NOT IN
+                    (SELECT username FROM disabled_accounts)""",(firm,username)).fetchone():
+                    raise ValueError()
+                values = (firm,username,client)
+                if grant:
+                    result = db.execute("INSERT OR IGNORE INTO csv_assignments VALUES(?,?,?)",values)
+                else:
+                    result = db.execute("DELETE FROM csv_assignments WHERE firm=? AND username=? AND client=?",values)
+                    if result.rowcount:
+                        db.execute("DELETE FROM sessions WHERE username=?",(username,))
+                self._audit(db,firm,actor["username"],"csv.grant" if grant else "csv.revoke",
+                    "success" if result.rowcount else "unchanged",secrets.token_hex(12),f"{username} / {client}")
+            return [{"username":row[0],"role":row[1],"assigned":bool(row[2])} for row in db.execute(
+                """SELECT u.username,u.role,a.client FROM users u
+                LEFT JOIN csv_assignments a ON a.firm=u.firm AND a.username=u.username AND a.client=?
+                WHERE u.firm=? AND u.role IN ('staff','reviewer') AND u.username NOT IN
+                (SELECT username FROM disabled_accounts) ORDER BY u.username""",(client,firm))]
+
     def manage_account(self, firm, username, operation, password=None):
         """Trusted local operator only. Credential changes invalidate every session."""
         if operation not in ("disable", "reset-password", "reactivate"):
@@ -114,6 +160,7 @@ class Security:
                 raise ValueError("Account not found in this firm.")
             if operation == "disable":
                 db.execute("INSERT OR IGNORE INTO disabled_accounts VALUES(?)", (username,))
+                db.execute("DELETE FROM csv_assignments WHERE username=?", (username,))
                 # The optional GST desk owns this table. Never restore prior grants on rehire.
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_assignments'").fetchone():
                     db.execute("DELETE FROM desk_assignments WHERE username=?", (username,))

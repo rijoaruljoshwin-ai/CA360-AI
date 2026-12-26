@@ -11,7 +11,12 @@
 <label>Password<input type="password" name="password" required autocomplete="current-password" maxlength="128"></label>
 <button>Sign in</button></form></section>
 <section id="workspace" hidden><h1>GST reconciliation</h1>
-<div class="controls"><label>Client<select id="client"><option value="c1">Practice client 1</option><option value="c2">Practice client 2</option><option value="c3">Practice client 3</option></select></label>
+<p id="empty" hidden>No CSV clients assigned. Ask your administrator for access, then reload this page.</p>
+<div id="records">
+<details id="access" hidden><summary>Manage CSV client access</summary>
+<p>These permissions apply only to the CSV desk. Revoking access signs the person out of both desks.</p>
+<div id="members" aria-live="polite"></div></details>
+<div class="controls"><label>Client<select id="client"></select></label>
 <label>Period<input id="period" type="month" min="2025-04" max="2027-03" value="2026-11"></label><button id="load">Load workspace</button></div>
 <form id="import" hidden><h2>Import a register pair</h2><div class="controls">
 <label>Purchase register<input type="file" id="books" accept=".csv" required></label>
@@ -20,5 +25,5 @@
 <section><h2>Results</h2><div id="summary" class="metrics"></div><div id="findings"></div></section>
 <section id="review" hidden><h2>Finding history</h2><label>Finding<select id="finding"></select></label><div id="history"></div>
 <form id="case-action"><label>Action<select id="action"></select></label><label>Details<input id="detail" maxlength="100"></label><button>Save action</button></form><p id="hint"></p></section>
-<section id="audit" hidden><h2>Firm audit trail</h2><button id="refresh-audit">Refresh activity</button><div id="events"></div></section>
+</div><section id="audit" hidden><h2>Firm audit trail</h2><button id="refresh-audit">Refresh activity</button><div id="events"></div></section>
 </section></main></body></html>

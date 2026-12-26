@@ -16,6 +16,14 @@ py -3 csv-desk/secure.py serve
 
 Open http://127.0.0.1:43169. Try the synthetic practice files in `csv-desk/practice/`. The existing offline demo remains runnable separately. Stop the secure pilot with Ctrl+C. There are no preset accounts or passwords, API keys, email sends, or external AI requests. The database directory defaults to `~/.ca360-secure-pilot` and does not import any previous demo records. The optional `--data-dir` argument precedes the subcommand.
 
+## Assign practice clients
+
+Sign in as practice-admin and select a practice client. Expand **Manage CSV client access**. Grant that client to practice-staff and practice-review, then sign out. Both new and existing non-admin accounts start with no CSV assignments on first upgrade. Reload an already open desk after a grant. The client selector is populated from the authenticated account. The API checks every reconciliation and case request independently.
+
+Assignments cover all practice periods for that client. CSV and GST client identifiers are independent even if both are named c1. Granting access here does not affect GST grants. Revoking access invalidates that user’s sessions on both authenticated desks. Existing requests may finish and prior downloads cannot be recalled. An idle visible CSV tab checks its session every 30 seconds. Account disablement removes grants on both desks. A returning user requires fresh assignments.
+
+Only an independent reviewer or administrator can decide a reply. Anyone who made a request or recorded a reply in the current cycle is excluded, even after a request for more evidence. A cycle with missing preparer identity requires manual review outside this pilot. This checks the case history, not the original CSV uploader. The unauthenticated sample demo is separate.
+
 ## Role matrix
 
 | Action | Staff | Reviewer | Admin |
@@ -41,10 +49,10 @@ Account provisioning requires access to the local operator's command line. There
 ## Verification
 
 Run `py -3 -m unittest discover -s csv-desk/tests -p "test_*.py"`.
-The 40 Python tests passed in the development environment, including the 33 existing local Python tests and 7 new security tests. The security tests use a temporary directory, real loopback HTTP requests and synthetic data. They verify anonymous/forged/stale session rejection, origin and host validation, firm separation, staff/reviewer permissions, durable actor attribution, audit isolation, expiry, revocation and rate limiting. The browser JavaScript passed Node syntax checking.
+Run `python -m unittest discover -s csv-desk/tests` from the repository root. The security tests use a temporary directory, real loopback HTTP requests and synthetic data. They verify anonymous/forged/stale session rejection, origin and host validation, firm separation, staff/reviewer permissions, durable actor attribution, audit isolation, expiry, revocation and rate limiting. The browser JavaScript passed Node syntax checking.
 
 An optional Chromium smoke test is in `csv-desk/tests/security_browser.py`. It requires Playwright and a working Chromium installation (set `CA360_CHROMIUM` to a browser executable if necessary). The browser test could not run in the development environment because the installed Chromium launcher lacked its binary and Playwright had no downloaded browser.
 
 ## Scope and limitations
 
-This is a local synthetic pilot. Do not expose it to the network or use real client data. SQLite files are unencrypted. Account recovery, MFA, password rotation, per-client ACLs, independent approver enforcement for administrators, tenant-aware encrypted document storage, backups, tamper-evident audit storage, retention, HTTPS and production load testing are pending. The shared loopback service assumes a trusted OS operator; local software with access to the database can bypass the app. The old demo and root FastAPI routes do not inherit these controls. They require a separate authenticated migration and route-by-route authorization review before any real deployment.
+This is a local synthetic pilot. Do not expose it to the network or use real client data. SQLite files are unencrypted. MFA, automated account recovery, independent verification of access controls, tenant-aware encrypted document storage, backups, tamper-evident audit storage, retention, HTTPS and production load testing are pending. The shared loopback service assumes a trusted OS operator; local software with access to the database can bypass the app. The old demo and root FastAPI routes do not inherit these controls. They require a separate authenticated migration and route-by-route authorization review before any real deployment.

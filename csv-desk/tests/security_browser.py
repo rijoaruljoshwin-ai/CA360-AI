@@ -19,7 +19,7 @@ def sign_in(page,user):
     expect(page.locator("#status")).to_have_text("Ready.")
 
 with tempfile.TemporaryDirectory() as tmp, secure.server_for(tmp,0) as server:
-    for firm,user,role in [("Alpha","alpha-staff","staff"),("Alpha","alpha-review","reviewer"),("Beta","beta-admin","admin")]:
+    for firm,user,role in [("Alpha","alpha-admin","admin"),("Alpha","alpha-staff","staff"),("Alpha","alpha-review","reviewer"),("Beta","beta-admin","admin")]:
         server.security.provision(firm,user,role,PASSWORD)
     worker=threading.Thread(target=server.serve_forever,daemon=True)
     worker.start()
@@ -33,6 +33,20 @@ with tempfile.TemporaryDirectory() as tmp, secure.server_for(tmp,0) as server:
             url=f"http://127.0.0.1:{server.server_port}"
             page.goto(url)
             sign_in(page,"alpha-staff")
+            expect(page.locator("#empty")).to_be_visible()
+            expect(page.locator("#records")).to_be_hidden()
+            page.locator("#logout").click()
+            expect(page.locator("#login")).to_be_visible()
+            sign_in(page,"alpha-admin")
+            page.locator("#access summary").click()
+            for user in ("alpha-staff","alpha-review"):
+                page.get_by_role("button",name="Grant access for "+user).click()
+                expect(page.get_by_role("button",name="Revoke access for "+user)).to_be_visible()
+            page.locator("#logout").click()
+            expect(page.locator("#login")).to_be_visible()
+            sign_in(page,"alpha-staff")
+            expect(page.locator("#client option")).to_have_count(1)
+            expect(page.locator("#access")).to_be_hidden()
             for id,name,total in [("books","books.csv","100"),("two","two.csv","90")]:
                 page.locator("#"+id).set_input_files({"name":name,"mimeType":"text/csv","buffer":f"Invoice ID,Supplier,Taxable Value\nPILOT1,Practice, {total}".encode()})
             page.get_by_role("button",name="Run reconciliation").click()
@@ -63,6 +77,18 @@ with tempfile.TemporaryDirectory() as tmp, secure.server_for(tmp,0) as server:
             other.get_by_role("button",name="Refresh activity").click()
             expect(other.locator("#events")).to_contain_text("beta-admin")
             expect(other.locator("#events")).not_to_contain_text("alpha-staff")
+            other.locator("#logout").click()
+            expect(other.locator("#login")).to_be_visible()
+            sign_in(other,"alpha-admin")
+            other.locator("#access summary").click()
+            other.once("dialog",lambda dialog:dialog.accept())
+            other.get_by_role("button",name="Revoke access for alpha-staff").click()
+            expect(other.get_by_role("button",name="Grant access for alpha-staff")).to_be_visible()
+            other.locator("#logout").click()
+            expect(other.locator("#login")).to_be_visible()
+            sign_in(other,"alpha-staff")
+            expect(other.locator("#empty")).to_be_visible()
+            expect(other.locator("#client option")).to_have_count(0)
             assert not errors, errors
             browser.close()
             print("PASS: Chromium sign-in, import, staff review restriction, cross-tab sign-out, reviewer approval, tenant switch, audit isolation.")

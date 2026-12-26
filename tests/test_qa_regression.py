@@ -410,6 +410,10 @@ def test_ai_service_failure_fallback_and_no_secret_logging(monkeypatch: pytest.M
     monkeypatch.setenv("AI_SERVICE_URL", "http://127.0.0.1:59999")
     monkeypatch.setenv("AI_SERVICE_TIMEOUT_S", "0.2")
     monkeypatch.setenv("GEMINI_API_KEY", fake_secret)
+    # Exercise the real fallback path without sending prompts or test keys off-machine.
+    def offline_transport(self, request):
+        raise llm.httpx.ConnectError("Simulated offline provider", request=request)
+    monkeypatch.setattr(llm.httpx.HTTPTransport, "handle_request", offline_transport)
 
     # Verify logging filter redacts secrets, GSTINs, PANs, and currency amounts
     test_logger = logging.getLogger("ca360.test_redaction")

@@ -7,6 +7,9 @@ from contextlib import closing
 DB=Path.home()/'.ca360-pilot'/'cases-v1.sqlite3'
 class Conflict(Exception):pass
 
+class IndependentReviewRequired(Exception):
+    """A verified preparer cannot decide the same evidence cycle."""
+
 def handle(data, root, database=None, authenticated_actor=None):
     if not isinstance(data,dict) or set(data)!={'client','period','run','action','finding','version','detail'}:
         raise ValueError()
@@ -50,6 +53,15 @@ def handle(data, root, database=None, authenticated_actor=None):
         state=entries[-1]['action'] if entries else 'new'
         allowed={'new':['request'],'request':['reply'],'more':['reply'],'reply':['more','accept','reject'],'reject':['request'],'accept':['reopen'],'reopen':['request']}
         if action not in allowed[state]:raise Conflict()
+        if authenticated_actor is not None and action in {"accept","reject","more"}:
+            # Check the whole open cycle inside the write transaction. Asking
+            # for more evidence must not erase an earlier preparer's identity.
+            for entry in reversed(entries):
+                if entry["action"] in {"request","reply"}:
+                    if not entry.get("actor") or entry["actor"] == authenticated_actor:
+                        raise IndependentReviewRequired()
+                if entry["action"] == "request":
+                    break
         f=valid[fid]
         if action=='request':
             if detail:raise ValueError()

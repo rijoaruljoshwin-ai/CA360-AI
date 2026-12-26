@@ -37,6 +37,10 @@ class PilotSecurityTests(unittest.TestCase):
             cls.tokens[user]=headers["Set-Cookie"].split(";",1)[0]
             assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
 
+        for username in ("alpha-staff","alpha-review"):
+            status,_,_=cls.request("/api/access",{"client":"c1","username":username,"grant":True},cls.tokens["alpha-admin"])
+            assert status==200
+
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
@@ -128,6 +132,36 @@ class PilotSecurityTests(unittest.TestCase):
         cookie=secure.COOKIE+"="+raw
         self.assertEqual(self.request("/api/logout",{},cookie)[0],200)
         self.assertEqual(self.request("/api/me",cookie=cookie)[0],401)
+
+    def test_client_permissions(self):
+        for user in ("alpha-staff","alpha-review"):
+            self.assertEqual(self.call(user,"/api/me")[1]["clients"],["c1"])
+            for action in ("read","check","run","select"):
+                self.assertEqual(self.csv(user,action,client="c2")[0],403)
+            for action in ("read","request","reply","more","accept","reject","reopen"):
+                self.assertEqual(self.call(user,"/api/cases",{**SCOPE,"client":"c2","action":action})[0],403)
+            self.assertEqual(self.call(user,"/api/access",{"client":"c1"})[0],403)
+        for user in ("beta-admin","alpha-admin","unknown"):
+            self.assertEqual(self.call("alpha-admin","/api/access",{"client":"c2","username":user,"grant":True})[0],400)
+        self.assertEqual(self.call("alpha-admin","/api/access",{"client":"c2","username":"alpha-staff","grant":"false"})[0],400)
+
+    def test_independent_admin_review(self):
+        period="2026-10"
+        _,before=self.csv("alpha-admin","read",period=period)
+        code,result=self.csv("alpha-admin","run",period=period,revision=before["revision"],books=CSV,two=TWO)
+        self.assertEqual(code,200)
+        rec=result["reconciliation"]
+        def act(user,action,version,detail=""):
+            return self.call(user,"/api/cases",{"client":"c1","period":period,"run":rec["id"],
+                "finding":rec["findings"][0]["finding_id"],"action":action,"version":version,"detail":detail})[0]
+        self.assertEqual(act("alpha-admin","request",0),200)
+        self.assertEqual(act("alpha-admin","reply",1,"MAIL-488 · Invoice supplied"),200)
+        for action in ("more","accept","reject"):
+            self.assertEqual(act("alpha-admin",action,2,"Check this invoice"),403)
+        self.assertEqual(act("alpha-review","more",2,"Supply additional evidence"),200)
+        self.assertEqual(act("alpha-staff","reply",3,"MAIL-489 · Invoice supplied"),200)
+        self.assertEqual(act("alpha-admin","accept",4,"Checked additional reply"),403)
+        self.assertEqual(act("alpha-review","accept",4,"Checked additional reply"),200)
 
     def test_rate_limit_and_restart(self):
         with tempfile.TemporaryDirectory() as root:
