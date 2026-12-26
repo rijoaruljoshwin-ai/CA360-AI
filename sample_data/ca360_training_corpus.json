@@ -1,0 +1,116 @@
+[
+  {
+    "id": "TRN-GST-001",
+    "category": "gst_reconciliation",
+    "title": "Purchase Register vs GSTR-2B Workflow",
+    "keywords": ["gstr-2b", "gstr2b", "purchase register", "reconcile", "mismatch", "itc match"],
+    "sample_questions_en": [
+      "How does GST reconciliation work?",
+      "Why do Purchase Register and GSTR-2B values differ?"
+    ],
+    "sample_questions_ta": [
+      "GST reconciliation எப்படி செயல்படும்?"
+    ],
+    "sample_questions_tanglish": [
+      "gst recon eppadi work aagum"
+    ],
+    "expected_answer_en": "CA360 compares Purchase Register entries against GSTR-2B using composite keys (client_id, period, supplier_id, normalized_invoice_id) and integer-paise arithmetic. Differences are categorized into MATCHED, VALUE_MISMATCH, MISSING_IN_2B, MISSING_IN_BOOKS, or duplicate rows. Value differences require CA verification before treating any amount as ineligible ITC.",
+    "expected_answer_ta": "CA360 Purchase Register மற்றும் GSTR-2B பதிவுகளை (client_id, period, supplier_id, invoice_id) மூலம் துல்லியமாக ஒப்பிடுகிறது. வித்தியாசங்கள் MATCHED, VALUE_MISMATCH, MISSING_IN_2B என வகைப்படுத்தப்படும். இறுதி முடிவிற்கு CA ஆய்வு அவசியம்.",
+    "caveat": "Verify original supplier tax invoice and credit/debit notes before GSTR-3B filing."
+  },
+  {
+    "id": "TRN-GST-002",
+    "category": "gst_ims",
+    "title": "IMS (Invoice Management System) Basics",
+    "keywords": ["ims", "invoice management system", "accept", "reject", "pending", "gstr-3b"],
+    "sample_questions_en": [
+      "What actions are available in GST IMS?",
+      "How should a CA handle mismatched invoices in IMS?"
+    ],
+    "sample_questions_ta": [
+      "GST IMS-ல் என்ன actions உள்ளன?"
+    ],
+    "sample_questions_tanglish": [
+      "gst ims accept reject pending eppadi"
+    ],
+    "expected_answer_en": "Under GST IMS workflows, recipients review supplier-uploaded invoices and can mark entries as Accept, Reject, or Pending (where permitted by the portal). Mismatched or unverified invoices should be flagged for CA review and supplier follow-up before confirming GSTR-3B figures. Always verify current CBIC advisories and portal rules for specific periods.",
+    "expected_answer_ta": "GST IMS-ல் supplier அனுப்பிய invoice-களை Accept, Reject அல்லது Pending என review செய்யலாம். வித்தியாசமுள்ள invoice-களை GSTR-3B-க்கு முன் CA ஆய்வு மற்றும் supplier follow-up செய்ய வேண்டும்.",
+    "caveat": "Confirm latest CBIC portal notifications for period-specific applicability."
+  },
+  {
+    "id": "TRN-TDS-001",
+    "category": "tds_compliance",
+    "title": "TDS Verification & Form 26AS / AIS Check",
+    "keywords": ["tds", "194c", "194j", "26as", "ais", "challan", "deduction"],
+    "sample_questions_en": [
+      "How do we verify TDS deductions?",
+      "What documents are needed for TDS review?"
+    ],
+    "sample_questions_ta": [
+      "TDS review-க்கு என்ன ஆவணங்கள் தேவை?"
+    ],
+    "sample_questions_tanglish": [
+      "tds check panna enna documents venum"
+    ],
+    "expected_answer_en": "A structured TDS review cross-checks contractor/professional invoices against deducted TDS amounts, Challan 281 deposit receipts, Form 26AS, and AIS summaries. Flag missing PAN/TAN details, unlinked challans, and period mismatches for Partner CA verification. Do not assume statutory rates or thresholds without checking the active Finance Act.",
+    "expected_answer_ta": "TDS ஆய்வில் invoice தொகைகள், Challan 281 ரசீதுகள், Form 26AS மற்றும் AIS விவரங்கள் ஒப்பிடப்படுகின்றன. விடுபட்ட PAN/TAN அல்லது challan வித்தியாசங்களை CA ஆய்வுக்கு அனுப்ப வேண்டும்.",
+    "caveat": "Verify current Finance Act rates, sections, and due dates on incometaxindia.gov.in."
+  },
+  {
+    "id": "TRN-CALL-001",
+    "category": "call_automation",
+    "title": "Client Follow-Up Call Automation Protocol",
+    "keywords": ["call automation", "auto call", "phone call", "schedule call", "call script", "dialer", "twilio", "exotel"],
+    "sample_questions_en": [
+      "How does CA360 call automation work?",
+      "Can CA360 call clients automatically?"
+    ],
+    "sample_questions_ta": [
+      "CA360 call automation எப்படி வேலை செய்யும்?"
+    ],
+    "sample_questions_tanglish": [
+      "call automation eppadi work aagum"
+    ],
+    "expected_answer_en": "CA360 generates structured bilingual (English/Tamil) call scripts directly from live client discrepancies and missing documents, then queues each call in PENDING_APPROVAL status. A Partner CA must explicitly approve the script before any call moves to READY_FOR_DIALER. Live outbound PSTN calling requires connecting an authorized telephony provider (Twilio, Exotel, or Plivo) with webhook credentials — CA360 never auto-dials clients without CA approval.",
+    "expected_answer_ta": "CA360 client-இன் live வித்தியாசங்கள் மற்றும் விடுபட்ட ஆவணங்களிலிருந்து English/Tamil call script தயாரித்து PENDING_APPROVAL queue-ல் வைக்கும். CA ஒப்புதல் அளித்த பின் மட்டுமே READY_FOR_DIALER நிலைக்கு மாறும். நேரடி அழைப்பிற்கு Twilio/Exotel இணைப்பு தேவை.",
+    "caveat": "Obtain explicit client consent and follow TRAI / DND regulations before automated outbound calling."
+  },
+  {
+    "id": "TRN-AUDIT-001",
+    "category": "audit_workflow",
+    "title": "4-Layer Duplicate Invoice Detection",
+    "keywords": ["duplicate", "4-layer", "sha-256", "conflicting invoice", "same invoice number"],
+    "sample_questions_en": [
+      "How does duplicate invoice detection work?",
+      "What if two different suppliers use INV-001?"
+    ],
+    "sample_questions_ta": [
+      "Duplicate invoice கண்டறிவது எப்படி?"
+    ],
+    "sample_questions_tanglish": [
+      "duplicate invoice eppadi kandupidikkum"
+    ],
+    "expected_answer_en": "CA360 applies four checks: (1) SHA-256 exact file hash detection, (2) identical duplicate invoice rows (same supplier + invoice ID + value), (3) conflicting duplicate rows (same supplier + invoice ID, different value), and (4) potential duplicates flagged for review. Two invoices from DIFFERENT suppliers sharing the same invoice number are NOT treated as duplicates.",
+    "expected_answer_ta": "CA360 4 அடுக்குகள் மூலம் duplicate-களை கண்டறிகிறது: SHA-256 file hash, ஒரே supplier/value duplicate, வேறு value conflict duplicate, மற்றும் review-க்கான potential duplicate. வெவ்வேறு supplier-கள் ஒரே invoice number பயன்படுத்தினால் அது duplicate அல்ல.",
+    "caveat": "Conflicting duplicates must never be auto-deleted; retain source rows for CA audit trail."
+  },
+  {
+    "id": "TRN-GOV-001",
+    "category": "governance",
+    "title": "Human-in-the-Loop CA Review Governance",
+    "keywords": ["human review", "approval", "reject", "auto file", "auto send", "governance", "icai"],
+    "sample_questions_en": [
+      "Can CA360 file GST returns or send emails automatically?",
+      "Why is human CA approval required?"
+    ],
+    "sample_questions_ta": [
+      "CA360 தானாக GST file செய்யுமா?"
+    ],
+    "sample_questions_tanglish": [
+      "ca360 automatic ah return file pannuma"
+    ],
+    "expected_answer_en": "No. CA360 AI never files statutory returns, alters source invoice figures, sends external emails/WhatsApp messages, or dials clients automatically. Every generated follow-up draft, call script, and recommendation requires explicit Human-in-the-Loop Partner CA approval, and rejections require reviewer comments for the audit trail.",
+    "expected_answer_ta": "இல்லை. CA360 தானாக return file செய்யாது, invoice தொகையை மாற்றாது, அல்லது client-க்கு message/call அனுப்பாது. ஒவ்வொரு பரிந்துரைக்கும் Partner CA ஒப்புதல் கட்டாயம்.",
+    "caveat": "AI-assisted working papers are subject to professional verification."
+  }
+]

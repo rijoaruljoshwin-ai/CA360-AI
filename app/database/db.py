@@ -2181,3 +2181,174 @@ def get_jarvis_live_stats(conn: Optional[sqlite3.Connection] = None) -> Dict[str
             "server_time_ist": now_ist,
             "server_date": today_iso,
         }
+
+
+# --- AI Call Automation Queue & Training Feedback Loop ---
+
+
+def _row_to_call_item(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        ev_ids = json.loads(row["evidence_ids_json"] or "[]")
+    except Exception:
+        ev_ids = []
+    return {
+        "id": row["id"],
+        "client_id": row["client_id"],
+        "period": row["period"],
+        "contact_name": row["contact_name"],
+        "phone_number": row["phone_number"],
+        "purpose": row["purpose"],
+        "language": row["language"],
+        "script_en": row["script_en"],
+        "script_ta": row["script_ta"],
+        "evidence_ids": ev_ids if isinstance(ev_ids, list) else [],
+        "status": row["status"],
+        "provider_status": row["provider_status"],
+        "approved_by": row["approved_by"],
+        "approved_at": row["approved_at"],
+        "reviewer_note": row["reviewer_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_call_queue_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Queue a CA-approval-gated outbound call script (never auto-dials without approval)."""
+    cid = data.get("id") or f"CALL-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_call_queue (
+                id, client_id, period, contact_name, phone_number, purpose, language,
+                script_en, script_ta, evidence_ids_json, status, provider_status,
+                approved_by, approved_at, reviewer_note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+            """,
+            (
+                cid,
+                data["client_id"],
+                data["period"],
+                (data.get("contact_name") or "").strip(),
+                (data.get("phone_number") or "").strip(),
+                (data.get("purpose") or "GST_DISCREPANCY_FOLLOWUP").strip(),
+                (data.get("language") or "en").strip().lower(),
+                data["script_en"],
+                data.get("script_ta") or "",
+                json.dumps(data.get("evidence_ids") or []),
+                "PENDING_APPROVAL",
+                data.get("provider_status") or "telephony_unconfigured",
+                (data.get("reviewer_note") or "").strip(),
+                ts,
+                ts,
+            ),
+        )
+        add_audit_log(
+            client_id=data["client_id"],
+            agent_name="CA360 Call Automation",
+            action="CALL_SCRIPT_QUEUED",
+            permission_check="PENDING_APPROVAL",
+            detail=f"Call script queued for {data.get('contact_name') or data['client_id']} ({data.get('purpose')})",
+            related_record_id=cid,
+            conn=c,
+        )
+        row = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (cid,)).fetchone()
+        return _row_to_call_item(row)
+
+
+def list_call_queue(
+    client_id: Optional[str] = None,
+    status: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if client_id:
+        clauses.append("client_id = ?")
+        params.append(client_id)
+    if status:
+        clauses.append("UPPER(status) = UPPER(?)")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _use_conn(conn) as c:
+        rows = c.execute(f"SELECT * FROM ai_call_queue {where} ORDER BY created_at DESC", params).fetchall()
+        return [_row_to_call_item(r) for r in rows]
+
+
+def decide_call_queue_item(
+    call_id: str,
+    decision: str,
+    reviewer: str = "Partner CA",
+    reviewer_note: str = "",
+    provider_status: str = "telephony_unconfigured",
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
+    """Approve or reject a queued call script. Approval moves to READY_FOR_DIALER (never fakes live dialing)."""
+    clean_dec = (decision or "").strip().upper()
+    if clean_dec not in ("APPROVE", "REJECT", "CANCEL"):
+        raise ValueError("Decision must be APPROVE, REJECT, or CANCEL.")
+    ts = now_str()
+    new_status = "READY_FOR_DIALER" if clean_dec == "APPROVE" else clean_dec + "ED"
+    if clean_dec == "CANCEL":
+        new_status = "CANCELLED"
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (call_id,)).fetchone()
+        if not row:
+            return None
+        c.execute(
+            """
+            UPDATE ai_call_queue
+            SET status = ?, approved_by = ?, approved_at = ?, reviewer_note = ?, provider_status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_status, reviewer, ts, reviewer_note.strip(), provider_status, ts, call_id),
+        )
+        add_audit_log(
+            client_id=row["client_id"],
+            agent_name=reviewer,
+            action=f"CALL_SCRIPT_{new_status}",
+            permission_check="HUMAN_APPROVED" if clean_dec == "APPROVE" else new_status,
+            detail=f"Call {call_id} marked {new_status} ({provider_status})",
+            related_record_id=call_id,
+            conn=c,
+        )
+        updated = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (call_id,)).fetchone()
+        return _row_to_call_item(updated)
+
+
+def record_ai_feedback(
+    client_id: str,
+    question: str,
+    answer: str,
+    rating: str,
+    correction: str = "",
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """Store thumbs-up / thumbs-down feedback & optional CA correction for continuous AI training."""
+    clean_rating = "up" if (rating or "").strip().lower() == "up" else "down"
+    fid = f"FB-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_feedback (id, client_id, question, answer, rating, correction, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (fid, client_id or "global", question.strip(), answer.strip(), clean_rating, correction.strip(), ts),
+        )
+        return {
+            "id": fid,
+            "client_id": client_id or "global",
+            "rating": clean_rating,
+            "correction": correction.strip(),
+            "created_at": ts,
+        }
+
+
+def list_ai_feedback(client_id: Optional[str] = None, limit: int = 30, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        if client_id:
+            rows = c.execute("SELECT * FROM ai_feedback WHERE client_id = ? ORDER BY created_at DESC LIMIT ?", (client_id, limit)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM ai_feedback ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]

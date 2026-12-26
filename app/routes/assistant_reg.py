@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
+from app.ai.call_automation import build_bilingual_call_script, get_telephony_status
 from app.ai.knowledge import (
     build_gemini_prompt,
     build_workspace_context,
@@ -320,6 +321,127 @@ def assistant_briefing(client_id: Optional[str] = None, period: Optional[str] = 
         "client": ctx["client"],
         "evidence_ids": [e["finding_id"] for e in evidence],
     }
+
+
+class CallQueueCreateRequest(BaseModel):
+    client_id: str = Field(min_length=1)
+    period: Optional[str] = None
+    contact_name: str = Field(default="", max_length=200)
+    phone_number: str = Field(default="", max_length=40)
+    purpose: str = Field(default="GST_DISCREPANCY_FOLLOWUP", max_length=128)
+    language: str = Field(default="en", max_length=16)
+
+
+class CallDecisionRequest(BaseModel):
+    decision: str = Field(min_length=4, max_length=16)  # APPROVE | REJECT | CANCEL
+    reviewer: str = Field(default="Partner CA", max_length=128)
+    reviewer_note: str = Field(default="", max_length=1000)
+
+
+class AIFeedbackRequest(BaseModel):
+    client_id: str = Field(default="global", max_length=64)
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=6000)
+    rating: str = Field(min_length=2, max_length=8)  # up | down
+    correction: str = Field(default="", max_length=4000)
+    promote_to_memory: bool = False
+
+
+@router.get("/api/assistant/calls")
+def list_assistant_calls(client_id: Optional[str] = None, status: Optional[str] = None):
+    """List queued outbound call scripts along with honest telephony configuration status."""
+    db.ensure_initialized()
+    return {
+        "calls": db.list_call_queue(client_id=client_id, status=status),
+        "telephony": get_telephony_status(),
+    }
+
+
+@router.post("/api/assistant/calls/queue")
+def queue_assistant_call(body: CallQueueCreateRequest):
+    """Generate a live grounded English/Tamil follow-up call script and queue for Partner CA approval."""
+    db.ensure_initialized()
+    client = db.get_client(body.client_id)
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    target_period = body.period or client["financial_period"]
+    evidence = _collect_client_evidence(body.client_id, target_period)
+    missing = db.get_missing_documents_summary(body.client_id, period=target_period)
+    script_en, script_ta = build_bilingual_call_script(
+        client_name=client["name"],
+        period=target_period,
+        evidence=evidence,
+        missing_docs=missing.get("missing_documents", []),
+        purpose=body.purpose,
+    )
+    tel = get_telephony_status()
+    item = db.create_call_queue_item(
+        {
+            "client_id": body.client_id,
+            "period": target_period,
+            "contact_name": body.contact_name or f"{client['name']} Accounts Team",
+            "phone_number": body.phone_number,
+            "purpose": body.purpose,
+            "language": body.language,
+            "script_en": script_en,
+            "script_ta": script_ta,
+            "evidence_ids": [e["finding_id"] for e in evidence],
+            "provider_status": tel["status"],
+        }
+    )
+    return {"call": item, "telephony": tel}
+
+
+@router.post("/api/assistant/calls/{call_id}/decision")
+def decide_assistant_call(call_id: str, body: CallDecisionRequest):
+    """Approve, reject, or cancel a queued call script (approval moves to READY_FOR_DIALER)."""
+    db.ensure_initialized()
+    tel = get_telephony_status()
+    try:
+        updated = db.decide_call_queue_item(
+            call_id=call_id,
+            decision=body.decision,
+            reviewer=body.reviewer,
+            reviewer_note=body.reviewer_note,
+            provider_status=tel["status"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Call queue item not found")
+    return {"call": updated, "telephony": tel}
+
+
+@router.post("/api/assistant/feedback")
+def submit_ai_feedback(body: AIFeedbackRequest):
+    """Record CA feedback (thumbs up/down + optional correction) for continuous AI improvement."""
+    db.ensure_initialized()
+    saved = db.record_ai_feedback(
+        client_id=body.client_id,
+        question=body.question,
+        answer=body.answer,
+        rating=body.rating,
+        correction=body.correction,
+    )
+    promoted_entry = None
+    if body.promote_to_memory and body.correction.strip():
+        promoted_entry = db.add_jarvis_knowledge(
+            title=f"CA Correction: {body.question.strip()[:60]}",
+            content=body.correction.strip(),
+            category="qa",
+            keywords=[w for w in body.question.lower().split() if len(w) >= 4][:6],
+            scope="client" if body.client_id and body.client_id != "global" else "firm",
+            client_id=body.client_id if body.client_id != "global" else None,
+            created_by="CA Feedback Loop",
+        )
+    return {"feedback": saved, "promoted_knowledge": promoted_entry}
+
+
+@router.get("/api/assistant/feedback")
+def get_ai_feedback(client_id: Optional[str] = None, limit: int = 30):
+    """Return recorded AI feedback entries for review and dataset curation."""
+    db.ensure_initialized()
+    return {"feedback": db.list_ai_feedback(client_id=client_id, limit=min(max(limit, 1), 200))}
 
 
 @router.get("/api/assistant/knowledge")

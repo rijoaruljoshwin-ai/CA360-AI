@@ -310,3 +310,39 @@ class JarvisKnowledgeORM(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False, default="Partner CA")
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AICallQueueORM(Base):
+    __tablename__ = "ai_call_queue"
+    __table_args__ = (Index("ix_ai_call_queue_client_status", "client_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False)
+    contact_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    phone_number: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    purpose: Mapped[str] = mapped_column(String(128), nullable=False, default="GST_DISCREPANCY_FOLLOWUP")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    script_en: Mapped[str] = mapped_column(Text, nullable=False)
+    script_ta: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_APPROVAL")
+    provider_status: Mapped[str] = mapped_column(String(64), nullable=False, default="telephony_unconfigured")
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewer_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIFeedbackORM(Base):
+    __tablename__ = "ai_feedback"
+    __table_args__ = (Index("ix_ai_feedback_client", "client_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False, default="global")
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)  # "up" | "down"
+    correction: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)

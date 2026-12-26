@@ -58,6 +58,7 @@ def period_matches(candidate: Optional[str], target: Optional[str], _fy: Optiona
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 TRAINED_QA_PATH = BASE_DIR / "sample_data" / "ca360_trained_qa.json"
+TRAINING_CORPUS_PATH = BASE_DIR / "sample_data" / "ca360_training_corpus.json"
 
 CA360_PROJECT_KNOWLEDGE = {
     "product": "CA360 AI",
@@ -87,14 +88,18 @@ CA360_PROJECT_KNOWLEDGE = {
 
 @lru_cache(maxsize=1)
 def load_trained_qa() -> List[Dict[str, Any]]:
-    """Load curated CA360 project training Q&A benchmark items."""
-    if not TRAINED_QA_PATH.exists():
-        return []
-    try:
-        data = json.loads(TRAINED_QA_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    """Load curated CA360 project training Q&A benchmark items plus extended domain corpus."""
+    combined: List[Dict[str, Any]] = []
+    for path in (TRAINED_QA_PATH, TRAINING_CORPUS_PATH):
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                combined.extend(data)
+        except Exception:
+            continue
+    return combined
 
 
 def _is_tamil_query(text: str) -> bool:
