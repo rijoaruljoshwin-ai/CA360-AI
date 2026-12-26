@@ -1,6 +1,6 @@
 # CA360 CSV Desk — Sprint 3 authenticated local pilot
 
-This sprint adds a separate **synthetic-data-only** authenticated workspace on loopback port 43169. The original CSV Desk demo on 43168, its React project, and root FastAPI application remain unchanged except for optional authenticated actor attribution in the shared case-history service.
+This sprint adds a separate **synthetic-data-only** authenticated workspace on loopback port 43169. The original CSV Desk demo stays on 43168. The [GST review desk](../SECURITY-PILOT.md) on 43170 uses the same operator-managed accounts and separate records. Security controls apply only to the authenticated entry points.
 
 ## Run on Windows
 

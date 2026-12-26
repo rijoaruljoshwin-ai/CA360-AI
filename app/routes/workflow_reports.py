@@ -7,6 +7,7 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
+from app.security.scope import actor, file_within
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -301,7 +302,13 @@ def delete_task_route(task_id: str, confirm: bool = Query(True)):
 @router.get("/api/reviews")
 def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
     db.ensure_initialized()
-    return {"reviews": db.list_reviews(client_id=client_id, status=status)}
+    with db.transaction() as conn:
+        reviews = db.list_reviews(client_id=client_id, status=status, conn=conn)
+        if actor():
+            authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
+            for review in reviews:
+                review["submitted_by"] = authors.get(review["id"])
+    return {"reviews": reviews}
 
 
 @router.post("/api/reviews")
@@ -310,7 +317,31 @@ def submit_for_review(body: ReviewCreateRequest):
     if not db.get_client(body.client_id):
         raise HTTPException(status_code=404, detail="Client not found")
     with db.transaction() as conn:
-        review = db.create_review(body.model_dump(), conn=conn)
+        data = body.model_dump()
+        submitter = actor()
+        if submitter and body.finding_id:
+            conn.execute("BEGIN IMMEDIATE")
+            finding = db.get_finding(body.finding_id,conn=conn)
+            if not finding or finding["client_id"] != body.client_id or finding["period"] != body.period:
+                raise HTTPException(status_code=404, detail="Finding unavailable for this client and period.")
+            if conn.execute("""SELECT 1 FROM reviews WHERE finding_id=?
+                    AND status NOT IN ('APPROVED','REJECTED')""",(body.finding_id,)).fetchone():
+                raise HTTPException(status_code=409,detail="This finding already has an open review. Refresh the queue.")
+            def amount(value):
+                return "Unavailable" if value is None else str(value)
+            data["evidence"] = (
+                f"{finding['invoice_id']} · {finding['explanation']}\n"
+                f"Books ₹ {amount(finding['original_value'])} · GSTR-2B ₹ {amount(finding['compared_value'])}\n"
+                f"Run {finding['reconciliation_run_id']} · Source row {finding['source_row_number']}"
+            )
+        if submitter:
+            if not body.proposed_action.strip() or not body.draft_content.strip():
+                raise HTTPException(status_code=400, detail="Enter an action and draft.")
+            data["updated_by"] = submitter
+        review = db.create_review(data, conn=conn)
+        if submitter:
+            conn.execute("INSERT INTO review_authors(review_id,username) VALUES(?,?)",
+                         (review["id"], submitter))
         db.add_audit_log(
             body.client_id,
             "Human CA Reviewer",
@@ -327,10 +358,23 @@ def submit_for_review(body: ReviewCreateRequest):
 def decide_review(review_id: str, body: ReviewDecisionRequest):
     db.ensure_initialized()
     with db.transaction() as conn:
+        if actor():
+            # Serialize the check and decision so two reviewers cannot both finalize.
+            conn.execute("BEGIN IMMEDIATE")
+            author = conn.execute(
+                "SELECT a.username FROM reviews r LEFT JOIN review_authors a "
+                "ON a.review_id=r.id WHERE r.id=?", (review_id,)
+            ).fetchone()
+            if author is None:
+                raise HTTPException(status_code=404, detail="Review item not found")
+            if not author["username"]:
+                raise HTTPException(status_code=409, detail="Submit a new review with verified authorship.")
+            if author["username"] == actor():
+                raise HTTPException(status_code=403, detail="A different reviewer must decide this item.")
         updated, err = db.apply_review_decision(
             review_id=review_id,
             action=body.action,
-            reviewer=body.reviewer,
+            reviewer=actor() or body.reviewer,
             comment=body.comment,
             edited_draft=body.edited_draft,
             conn=conn,
@@ -345,7 +389,7 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
             "Human CA Reviewer",
             f"Review '{review_id}' decision: {body.action} -> {updated['status']}",
             "CA_AUTHORISED",
-            f"Reviewer: {body.reviewer}",
+            f"Reviewer: {actor() or body.reviewer}",
             related_record_id=review_id,
             conn=conn,
         )
@@ -372,7 +416,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
             decision=body.decision,
             edited_content=body.edited_content,
             reviewer_comment=body.reviewer_comment.strip(),
-            reviewer=body.reviewer,
+            reviewer=actor() or body.reviewer,
             conn=conn,
         )
         if not updated:
@@ -383,7 +427,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
             "Human CA Reviewer",
             f"Marked approval '{approval_id}' as {updated['status']}",
             "CA_AUTHORISED",
-            f"Reviewed by {body.reviewer}",
+            f"Reviewed by {actor() or body.reviewer}",
             related_record_id=approval_id,
             conn=conn,
         )
@@ -434,7 +478,7 @@ def download_report_route(report_id: str):
             headers={"Content-Disposition": f'attachment; filename="{report_id}.json"'},
         )
     file_path = Path(rec["file_path"] or "")
-    if not file_path.exists():
+    if not file_within(file_path, "reports") or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Generated report file missing.")
     media = "text/csv" if fmt == "CSV" else "application/pdf"
     ext = "csv" if fmt == "CSV" else "pdf"

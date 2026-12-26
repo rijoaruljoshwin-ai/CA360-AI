@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_database_url
 from app.database.orm import Base
+from app.security.scope import actor, workspace
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = BASE_DIR / "ca360.db"
@@ -25,6 +26,9 @@ LEGAL_SOURCES_PATH = BASE_DIR / "sample_data" / "legal_sources.json"
 
 def get_db_path() -> Path:
     """Resolve SQLite path dynamically from DATABASE_URL or default ca360.db."""
+    root = workspace()
+    if root is not None:
+        return root / "workspace.sqlite3"
     db_url = get_database_url()
     if db_url.startswith("sqlite:///"):
         raw = db_url.replace("sqlite:///", "", 1)
@@ -35,6 +39,8 @@ def get_db_path() -> Path:
 
 def get_sqlalchemy_url() -> str:
     """Return SQLAlchemy connection URL (SQLite default, PostgreSQL-compatible)."""
+    if workspace() is not None:
+        return f"sqlite:///{get_db_path().as_posix()}"
     db_url = get_database_url()
     if not db_url:
         return f"sqlite:///{get_db_path().as_posix()}"
@@ -1680,6 +1686,7 @@ def add_audit_log(
     related_record_id: str = "",
     conn: Optional[sqlite3.Connection] = None,
 ) -> None:
+    agent_name = actor() or agent_name
     ts = now_str()
     with _use_conn(conn) as c:
         c.execute(

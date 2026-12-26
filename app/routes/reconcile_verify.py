@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.accounting.reconciliation import reconcile_gst_records, run_demo_reconciliation
 from app.database import db
+from app.security.scope import actor
 from app.documents.extractor import TABULAR_EXTENSIONS, extract_document_data
 from app.documents.verification import VERIFICATION_DISCLAIMER, run_verification_for_client
 from app.routes.clients_docs import validate_upload_basics
@@ -90,6 +91,10 @@ def reconcile_by_document_ids(body: ReconcileGstRequest):
     if pr_doc["period"].strip().lower() != body.period.strip().lower() or g2b_doc["period"].strip().lower() != body.period.strip().lower():
         raise HTTPException(status_code=400, detail="Document period does not match requested reconciliation period.")
 
+    if actor() and (pr_doc["document_category"] != "PURCHASE_REGISTER"
+                    or g2b_doc["document_category"] != "GSTR_2B"
+                    or pr_doc["id"] == g2b_doc["id"]):
+        raise HTTPException(status_code=400, detail="Select a purchase register and a separate GSTR-2B export.")
     pr_rows = db.list_invoices_for_document(pr_doc["id"]) or pr_doc.get("extracted", {}).get("rows", [])
     g2b_rows = db.list_invoices_for_document(g2b_doc["id"]) or g2b_doc.get("extracted", {}).get("rows", [])
     if not pr_rows or not g2b_rows:

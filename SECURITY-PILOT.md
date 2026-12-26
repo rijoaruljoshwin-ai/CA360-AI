@@ -1,0 +1,61 @@
+# CA360 GST review desk
+
+Use invented data on one trusted computer. This pilot supports a staff member preparing a GST exception and a different person reviewing the draft. Approval records a decision. It sends no mail and files no return.
+
+## Start on Windows
+
+Run from the repository root on the Sprint 3 branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username prep-a --role staff
+.\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username review-a --role reviewer
+.\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username admin-a --role admin
+.\.venv\Scripts\python.exe -m app.backend.tenant_pilot
+```
+
+Open http://127.0.0.1:43170 in a dedicated browser profile. Keep other local HTTP services off while testing. Loopback cookies can be sent to other ports on the same host. Stop the app with Ctrl+C. The old demo, hosted API and React app do not acquire these controls automatically.
+
+## Walk through a review
+
+1. Sign in as prep-a, choose the practice client with ID c1 and expand the comparison panel. Use November 2026 and the two files in sample_data named purchase_register_nov2026.csv and gstr2b_export_nov2026.csv.
+2. Expect two exceptions. Inspect invoice, source row, values and run ID. Enter the proposed action and draft for one finding. Submit once. If a second tab submits the same finding, refresh to see the existing open review.
+3. Sign out. As review-a, select the same client and check the evidence. Enter a note and choose a decision. A request for evidence or correction stays open. A final decision cannot be changed through the desk. A corrected reconciliation creates a new run. Older reviews remain in history.
+4. Open Final decisions and download the monthly review CSV. Check the review ID, preparer, reviewer and note. The export includes the selected client's reviews for the selected month, including any legacy entries. Only authenticated decisions have verified attribution. Protect downloaded files separately.
+5. As admin-a, inspect the latest 100 security events. To test separation, provision a different firm. Both firms start with synthetic examples, so use a unique draft to check separation.
+
+## Access and offboarding
+
+Staff can compare and submit. Reviewers can decide. Administrators can do both, manage clients through the API and read security events. All three roles can read all clients in their own firm and export reports. Even an administrator cannot decide their own review. Legacy approvals are read-only in the pilot. Reviews without a verified author require a new submission.
+
+The trusted machine operator can run any of the following commands separately. Reset is for active users. Reactivation requires a new password. Each command invalidates every session for the named account across the two authenticated services. A running request can finish. The browser checks active sessions every 30 seconds when visible and idle, and on focus. It also listens for account changes across tabs. A background tab or suspended browser can still retain displayed content. Sign out before leaving the computer.
+
+```powershell
+.\.venv\Scripts\python.exe csv-desk/secure.py disable --firm "Practice A" --username prep-a
+.\.venv\Scripts\python.exe csv-desk/secure.py reactivate --firm "Practice A" --username prep-a
+.\.venv\Scripts\python.exe csv-desk/secure.py reset-password --firm "Practice A" --username prep-a
+```
+
+## Data and recovery
+
+The default root is ~/.ca360-secure-pilot. For a separate test root supply --data-dir PATH before the operator subcommand and after the tenant_pilot module name. The identity database and security events are shared. The two workspaces keep separate business records. Each firm's backend database, uploads and generated reports are under firms/&lt;internal-id&gt;/backend. Use a new test root for a clean trial. No old demo data is imported.
+
+A failed audit attempt prevents the business operation. A failed outcome write can follow a successful business commit. Refresh before retrying. Uploads and reconciliation are separate requests. An earlier upload can persist if the next step fails. Do not infer that an exported file reached a recipient from an HTTP success event.
+
+## Verification
+
+Use an isolated checkout because legacy tests can write local sample databases and uploads. Install pytest and Playwright as test dependencies. Install Chromium through Playwright or set CA360_CHROMIUM to a local browser executable.
+
+```sh
+python -m pytest -q tests
+python -m unittest discover -s csv-desk/tests
+python -m tests.pilot_browser
+python -m tests.pilot_endurance --minutes 14
+```
+
+The endurance test re-creates the application over the same temporary databases. It does not simulate OS crashes. Browser coverage includes two independent firms and an authenticated CSV download.
+
+## Before accepting private records
+
+Keep the service on loopback. The pilot seeds sample data. Local storage is unencrypted and the operator can edit the audit database. A firm still needs secure hosting, TLS, identity management with MFA, client assignment rules, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.

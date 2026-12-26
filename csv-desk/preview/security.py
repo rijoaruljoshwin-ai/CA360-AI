@@ -51,6 +51,8 @@ class Security:
                     username TEXT PRIMARY KEY, firm TEXT NOT NULL REFERENCES firms(id),
                     role TEXT NOT NULL CHECK(role IN ('admin','reviewer','staff')),
                     salt BLOB NOT NULL, password BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS disabled_accounts(
+                    username TEXT PRIMARY KEY REFERENCES users(username));
                 CREATE TABLE IF NOT EXISTS sessions(
                     digest TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users(username),
                     expires INTEGER NOT NULL);
@@ -93,6 +95,34 @@ class Security:
             db.execute("INSERT INTO users VALUES(?,?,?,?,?)", (username, firm_id, role, salt, digest))
             self._audit(db, firm_id, username, "account.provisioned", "success", secrets.token_hex(12))
 
+    def manage_account(self, firm, username, operation, password=None):
+        """Trusted local operator only. Credential changes invalidate every session."""
+        if operation not in ("disable", "reset-password", "reactivate"):
+            raise ValueError("Unknown operation.")
+        username = username.strip().lower()
+        if operation != "disable":
+            if not isinstance(password, str) or not 12 <= len(password) <= 128:
+                raise ValueError("Password must be 12–128 characters.")
+            salt = secrets.token_bytes(16)
+            digest = password_digest(password, salt)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("""SELECT u.firm,d.username AS disabled FROM users u
+                JOIN firms f ON u.firm=f.id LEFT JOIN disabled_accounts d ON d.username=u.username
+                WHERE u.username=? AND f.name=?""", (username, firm.strip())).fetchone()
+            if not user:
+                raise ValueError("Account not found in this firm.")
+            if operation == "disable":
+                db.execute("INSERT OR IGNORE INTO disabled_accounts VALUES(?)", (username,))
+            else:
+                if bool(user["disabled"]) != (operation == "reactivate"):
+                    raise ValueError("Use reactivate for disabled accounts and reset-password for active accounts.")
+                db.execute("UPDATE users SET salt=?,password=? WHERE username=?", (salt,digest,username))
+                db.execute("DELETE FROM disabled_accounts WHERE username=?", (username,))
+            db.execute("DELETE FROM sessions WHERE username=?", (username,))
+            self._audit(db, user["firm"], "local operator", "account." + operation,
+                        "success", secrets.token_hex(12), username)
+
     def login(self, username, password, now=None):
         now = int(time.time()) if now is None else now
         if not isinstance(username, str) or not isinstance(password, str) or len(username)>64 or len(password)>128:
@@ -113,6 +143,15 @@ class Security:
             raise Denied()
         token = secrets.token_urlsafe(32)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Recheck after hashing in case the operator changed access meanwhile.
+            current = db.execute("""SELECT 1 FROM users WHERE username=? AND password=?
+                AND NOT EXISTS (SELECT 1 FROM disabled_accounts WHERE username=?)""",
+                (username,row["password"],username)).fetchone()
+            if not current:
+                self._audit(db, row["firm"], username, "session.login", "denied", secrets.token_hex(12))
+                db.commit()
+                raise Denied()
             db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
             db.execute("INSERT INTO sessions VALUES(?,?,?)", (token_digest(token), username, now+TTL))
             self._audit(db, row["firm"], username, "session.login", "success", secrets.token_hex(12))
@@ -125,7 +164,8 @@ class Security:
         with self.connect() as db:
             row = db.execute("""SELECT u.username,u.firm,u.role,f.name
                 FROM sessions s JOIN users u ON u.username=s.username
-                JOIN firms f ON f.id=u.firm WHERE s.digest=? AND s.expires>?""",
+                JOIN firms f ON f.id=u.firm WHERE s.digest=? AND s.expires>?
+                AND NOT EXISTS (SELECT 1 FROM disabled_accounts d WHERE d.username=u.username)""",
                 (token_digest(token), now)).fetchone()
         if not row:
             raise Denied()

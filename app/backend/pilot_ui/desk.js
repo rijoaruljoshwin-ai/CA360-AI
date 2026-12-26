@@ -1,0 +1,269 @@
+"use strict";
+const $ = id => document.getElementById(id);
+let session = null, busy = false, reviews = [], findings = [];
+let generation = 0, checking = false;
+const signIns = typeof BroadcastChannel === "function" ? new BroadcastChannel("ca360-auth") : null;
+if (signIns) signIns.onmessage = () => {
+  if (session) {
+    lock();
+    message("Account changed in another tab. Sign in again.", true);
+  }
+};
+const final = review => ["APPROVED", "REJECTED"].includes(review.status);
+const words = value => String(value).replaceAll("_", " ");
+function node(tag, text, cls) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  if (cls) element.className = cls;
+  return element;
+}
+function message(text, error = false) {
+  $("status").className = error ? "error" : "";
+  $("status").textContent = text;
+}
+function clearRows() {
+  reviews = []; findings = [];
+  for (const id of ["reviews","findings","events"]) $(id).replaceChildren();
+  $("compare").reset();
+}
+function lock() {
+  generation++;
+  session = null;
+  clearRows();
+  $("desk").hidden = true;
+  $("identity").textContent = "";
+  $("client").replaceChildren();
+  $("login").hidden = false;
+  $("login").reset();
+}
+async function run(work) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll("button,select").forEach(el => el.disabled = true);
+  message("Working…");
+  try {
+    message(await work() || "Ready.");
+  } catch (error) {
+    message(error.message, true);
+  } finally {
+    busy = false;
+    document.querySelectorAll("button,select").forEach(el => el.disabled = false);
+  }
+}
+async function api(path, body, download = false) {
+  const current = generation;
+  const headers = session ? {"X-CA360-Session":session.context} : {};
+  const options = {headers, cache:"no-store"};
+  if (body !== undefined) {
+    options.method = "POST";
+    if (body instanceof FormData) options.body = body;
+    else {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+  }
+  const res = await fetch("/api/" + path, options);
+  const data = res.ok && download ? await res.blob() : await res.json();
+  if (current !== generation) throw new Error("Session changed. Sign in again.");
+  if (!res.ok) {
+    if (res.status === 401 || (res.status === 409 && data.detail?.startsWith?.("Session changed"))) lock();
+    throw new Error(typeof data.detail === "string" ? data.detail : "Check the supplied fields.");
+  }
+  return data;
+}
+function field(form, caption, tag, name, value = "") {
+  const label = node("label",caption), input = node(tag);
+  input.name = name;
+  input.value = value;
+  label.append(input);
+  form.append(label);
+  return input;
+}
+function evidence(f) {
+  return [f.invoice_id || "No invoice ID", f.explanation,
+    "Books ₹ " + (f.original_value ?? "Unavailable") + " · GSTR-2B ₹ " + (f.compared_value ?? "Unavailable"),
+    "Run " + (f.reconciliation_run_id || "Unavailable") + " · Source row " + (f.source_row_number ?? "Unavailable")].join("\n");
+}
+function renderReviews() {
+  const list = $("reviews"), filter = $("filter").value;
+  list.replaceChildren();
+  for (const r of reviews) {
+    if (filter !== "all" && final(r) !== (filter === "closed")) continue;
+    const card = node("article");
+    card.append(node("p",r.period + " · " + words(r.status) + " · " + r.id,"meta"),
+      node("h3",r.proposed_action),node("p",r.evidence),node("p",r.draft_content));
+    if (r.reviewer_comment) card.append(node("p","Reviewer comment · " + r.reviewer_comment));
+    if (r.updated_by) card.append(node("p","Last updated by " + r.updated_by,"meta"));
+    if (!final(r) && session.role !== "staff" && r.submitted_by && r.submitted_by !== session.username) {
+      const form = node("form");
+      const action = field(form,"Decision","select","action");
+      for (const value of ["","REQUEST_MORE_EVIDENCE","RETURN_FOR_CORRECTION","REJECT","APPROVE_DRAFT"]) {
+        action.add(new Option(value ? words(value) : "Choose a decision",value));
+      }
+      action.required = true;
+      const comment = field(form,"Review note","textarea","comment");
+      comment.maxLength = 2000;
+      comment.required = true;
+      form.append(node("button","Record decision"));
+      form.onsubmit = event => {
+        event.preventDefault();
+        run(async () => {
+          if (!comment.value.trim()) throw new Error("Enter a review note.");
+          await api("reviews/" + encodeURIComponent(r.id) + "/decision",
+            {action:action.value,comment:comment.value.trim()});
+          await refresh();
+          return "Decision recorded. No message was sent.";
+        });
+      };
+      card.append(form);
+    } else if (!final(r)) {
+      card.append(node("p",r.submitted_by ? "Requires a separate reviewer." : "Sample item without verified authorship. Submit a new review.","meta"));
+    }
+    list.append(card);
+  }
+  if (!list.childElementCount) list.append(node("p","No reviews in this view."));
+}
+function renderFindings() {
+  const list = $("findings");
+  list.replaceChildren();
+  for (const f of findings) {
+    const card = node("article");
+    card.append(node("h3",f.period + " · " + words(f.category)),node("p",evidence(f)));
+    const linked = reviews.find(r => r.finding_id === f.id && !final(r));
+    if (linked) card.append(node("p","In review · " + linked.id,"meta"));
+    else if (session.role !== "reviewer") {
+      const form = node("form");
+      const proposal = field(form,"Proposed action","input","proposal",f.recommended_action);
+      const draft = field(form,"Draft for CA review","textarea","draft");
+      proposal.required = draft.required = true;
+      form.append(node("button","Submit for review"));
+      form.onsubmit = event => {
+        event.preventDefault();
+        run(async () => {
+          await api("reviews",{client_id:f.client_id,period:f.period,finding_id:f.id,
+            proposed_action:proposal.value.trim(),draft_content:draft.value.trim()});
+          $("filter").value = "open";
+          await refresh();
+          $("reviews").scrollIntoView();
+          return "Submitted for independent review.";
+        });
+      };
+      card.append(form);
+    }
+    list.append(card);
+  }
+  if (!list.childElementCount) list.append(node("p","No GST findings for this client."));
+}
+async function refresh() {
+  const id = $("client").value;
+  clearRows();
+  if (!id) return "No active clients.";
+  const query = "?client_id=" + encodeURIComponent(id);
+  const rows = await api("reviews" + query);
+  const results = await api("findings" + query);
+  reviews = rows.reviews;
+  findings = results.findings.filter(f => f.reconciliation_run_id);
+  renderReviews();
+  renderFindings();
+  if (session.role === "admin" && $("audit").open) await audit();
+}
+async function audit() {
+  const data = await api("security/audit");
+  $("events").replaceChildren(...data.events.map(e => node("p",[
+    new Date(e.stamp*1000).toLocaleString("en-IN"),e.actor,e.event,e.target,e.outcome
+  ].filter(Boolean).join(" · "),"meta")));
+}
+$("login").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const credentials = Object.fromEntries(new FormData($("login")));
+    $("login").reset();
+    await api("security/login",credentials);
+    signIns?.postMessage("changed");
+    session = await api("security/session");
+    if (session.username !== credentials.username.trim().toLowerCase()) {
+      lock();
+      throw new Error("Account changed while signing in. Try again.");
+    }
+    const {clients} = await api("clients");
+    $("identity").textContent = [session.name,session.username,session.role].join(" · ");
+    $("client").replaceChildren(...clients.map(c => new Option(c.name,c.id)));
+    $("import").hidden = session.role === "reviewer";
+    $("audit").hidden = session.role !== "admin";
+    $("audit").open = false;
+    $("desk").hidden = false;
+    $("login").hidden = true;
+    return refresh();
+  });
+};
+$("compare").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const data = new FormData($("compare")), client_id = $("client").value, period = data.get("period");
+    const [year,month] = period.split("-").map(Number);
+    const start = month < 4 ? year - 1 : year;
+    async function upload(key, category) {
+      const body = new FormData();
+      body.set("client_id",client_id);
+      body.set("period",period);
+      body.set("financial_year",start + "-" + String(start+1).slice(-2));
+      body.set("document_category",category);
+      body.set("file",data.get(key));
+      return (await api("documents/upload",body)).document.id;
+    }
+    const purchase_document_id = await upload("books","PURCHASE_REGISTER");
+    const gstr2b_document_id = await upload("tax","GSTR_2B");
+    const result = await api("reconcile/gst",{client_id,period,purchase_document_id,gstr2b_document_id});
+    await refresh();
+    return "Run " + result.run_id + " · Exceptions found " + result.summary.total_exceptions;
+  });
+};
+$("logout").onclick = () => run(async () => {
+  try { await api("security/logout",{}); signIns?.postMessage("changed"); } finally { lock(); }
+  return "Signed out.";
+});
+$("client").onchange = $("refresh").onclick = () => run(refresh);
+$("filter").onchange = renderReviews;
+$("audit").ontoggle = () => { if ($("audit").open && session?.role === "admin") run(audit); };
+window.addEventListener("pagehide",lock);
+
+$("report").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const period = new FormData($("report")).get("month");
+    const report = await api("reports/generate", {client_id:$("client").value,
+      period,report_type:"REVIEW_SUMMARY",format:"CSV"});
+    const blob = await api("reports/" + encodeURIComponent(report.report_id) + "/download",undefined,true);
+    const link = node("a");
+    link.download = "CA360-reviews-" + period + "-" + report.report_id + ".csv";
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),30000);
+    return "Review CSV prepared for " + period + ".";
+  });
+};
+
+// Clear stale records when an operator revokes access or a browser changes identity.
+async function checkAccess() {
+  if (busy || checking || !session || document.hidden) return;
+  const current = session;
+  checking = true;
+  try {
+    const res = await fetch("/api/security/session",{cache:"no-store"});
+    const data = res.ok ? await res.json() : null;
+    if (current === session && data?.context !== current.context) {
+      lock();
+      message("Session ended. Sign in again.", true);
+    }
+  } catch {
+    if (current === session) {
+      lock();
+      message("Unable to confirm access. Sign in again.", true);
+    }
+  } finally {
+    checking = false;
+  }
+}
+setInterval(checkAccess, 30000);
+document.addEventListener("visibilitychange",checkAccess);
+window.addEventListener("focus",checkAccess);

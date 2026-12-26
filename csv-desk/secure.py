@@ -207,14 +207,26 @@ def main():
     add.add_argument("--firm",required=True)
     add.add_argument("--username",required=True)
     add.add_argument("--role",choices=["admin","reviewer","staff"],required=True)
+    for operation in ("disable", "reset-password", "reactivate"):
+        command = sub.add_parser(operation)
+        command.add_argument("--firm", required=True)
+        command.add_argument("--username", required=True)
     sub.add_parser("serve")
     args = parser.parse_args()
-    if args.command == "provision":
+    password = None
+    if args.command not in ("serve", "disable"):
         password = getpass("New password (12+ characters): ")
         if password != getpass("Repeat password: "):
             parser.error("Passwords differ.")
+    if args.command == "provision":
         Security(args.data_dir).provision(args.firm,args.username,args.role,password)
         print("Account provisioned.")
+    elif args.command != "serve":
+        try:
+            Security(args.data_dir).manage_account(args.firm, args.username, args.command, password)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print("Account updated. All previous sessions revoked.")
     else:
         with server_for(args.data_dir) as server:
             print(f"Secure synthetic CSV Desk: http://127.0.0.1:{PORT}",flush=True)

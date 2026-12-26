@@ -1,0 +1,441 @@
+"""Integration tests of the isolated main API, using only synthetic records."""
+
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.backend.tenant_pilot import COOKIE, create_pilot
+from app.database import db
+from app.security.scope import firm_scope
+
+ORIGIN = "http://127.0.0.1:43170"
+PASSWORD = "synthetic-pilot-password"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TenantPilotTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.env = patch.dict(
+            os.environ, {"DATABASE_URL": f"sqlite:///{cls.root / 'legacy.db'}"}
+        )
+        cls.env.start()
+        cls.app = create_pilot(cls.root / "identity")
+        cls.store = cls.app.state.security
+        cls.clients = {}
+        for firm, user, role in [
+            ("Alpha firm", "alpha-admin", "admin"),
+            ("Alpha firm", "alpha-staff", "staff"),
+            ("Alpha firm", "alpha-reviewer", "reviewer"),
+            ("Beta firm", "beta-admin", "admin"),
+        ]:
+            cls.store.provision(firm, user, role, PASSWORD)
+            c = TestClient(cls.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+            r = c.post(
+                "/api/security/login", json={"username": user, "password": PASSWORD}
+            )
+            assert r.status_code == 200, r.text
+            context = c.get("/api/security/session").json()["context"]
+            c.headers["X-CA360-Session"] = context
+            cls.clients[user] = c
+
+    @classmethod
+    def tearDownClass(cls):
+        for c in cls.clients.values():
+            c.close()
+        cls.env.stop()
+        cls.tmp.cleanup()
+
+    def client(self, user):
+        return self.clients[user]
+
+    def test_anonymous_forged_origin_and_unlisted(self):
+        c = TestClient(self.app, base_url=ORIGIN)
+        self.assertEqual(c.get("/api/dashboard").status_code, 401)
+        c.cookies.set(COOKIE, "x" * 43)
+        self.assertEqual(c.get("/api/clients").status_code, 401)
+        admin = self.client("alpha-admin")
+        self.assertEqual(
+            admin.post(
+                "/api/clients",
+                json={"name": "Blocked"},
+                headers={"Origin": "http://wrong.invalid"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            admin.get("/api/clients", headers={"X-CA360-Session": "old"}).status_code,
+            409,
+        )
+        self.assertEqual(
+            admin.get("/api/clients", headers={"Host": "wrong.invalid"}).status_code,
+            403,
+        )
+        for method, path in [
+            ("POST", "/api/assistant/configure"),
+            ("POST", "/api/demo/reset"),
+            ("POST", "/api/orchestrator/run"),
+            ("GET", "/dashboard"),
+            ("GET", "/openapi.json"),
+        ]:
+            self.assertEqual(admin.request(method, path).status_code, 403, path)
+
+    def test_firm_isolation_full_workflow(self):
+        admin = self.client("alpha-admin")
+        staff = self.client("alpha-staff")
+        reviewer = self.client("alpha-reviewer")
+        beta = self.client("beta-admin")
+        cid = "alpha-unique"
+        r = admin.post(
+            "/api/clients",
+            json={
+                "id": cid,
+                "business_name": "Alpha synthetic client",
+                "financial_period": "Nov 2026",
+            },
+        )
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(staff.get(f"/api/clients/{cid}").status_code, 200)
+        self.assertEqual(beta.get(f"/api/clients/{cid}").status_code, 404)
+        self.assertEqual(
+            staff.post("/api/clients", json={"name": "Cannot create"}).status_code, 403
+        )
+
+        doc_ids = []
+        paths = []
+        for filename, kind in [
+            ("purchase_register_nov2026.csv", "PURCHASE_REGISTER"),
+            ("gstr2b_export_nov2026.csv", "GSTR_2B"),
+        ]:
+            file = ROOT / "sample_data" / filename
+            resp = staff.post(
+                "/api/documents/upload",
+                data={
+                    "client_id": cid,
+                    "period": "Nov 2026",
+                    "document_category": kind,
+                },
+                files={"file": (filename, file.read_bytes(), "text/csv")},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            doc = resp.json()["document"]
+            doc_ids.append(doc["id"])
+            paths.append(Path(doc["storage_path"]))
+            self.assertEqual(beta.get("/api/documents/" + doc["id"]).status_code, 404)
+            self.assertTrue(paths[-1].is_file())
+            self.assertEqual(
+                reviewer.post(
+                    "/api/documents/upload",
+                    files={"file": (filename, b"a,b", "text/csv")},
+                ).status_code,
+                403,
+            )
+
+        res = staff.post(
+            "/api/reconcile/gst",
+            json={
+                "client_id": cid,
+                "period": "Nov 2026",
+                "purchase_document_id": doc_ids[0],
+                "gstr2b_document_id": doc_ids[1],
+            },
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        run_id = res.json()["run_id"]
+        self.assertEqual(res.json()["summary"]["total_exceptions"], 2)
+        self.assertEqual(beta.get("/api/reconcile/" + run_id).status_code, 404)
+        self.assertEqual(
+            beta.post(
+                "/api/reconcile/gst",
+                json={
+                    "client_id": "c1",
+                    "period": "Nov 2026",
+                    "purchase_document_id": doc_ids[0],
+                    "gstr2b_document_id": doc_ids[1],
+                },
+            ).status_code,
+            404,
+        )
+
+        rev = staff.post(
+            "/api/reviews",
+            json={
+                "client_id": cid,
+                "period": "Nov 2026",
+                "proposed_action": "Verify evidence",
+                "draft_content": "Synthetic review",
+            },
+        )
+        self.assertEqual(rev.status_code, 200, rev.text)
+        rid = rev.json()["review"]["id"]
+        decision = {
+            "action": "APPROVE_DRAFT",
+            "reviewer": "forged-reviewer",
+            "comment": "Checked synthetic invoices",
+        }
+        self.assertEqual(
+            staff.post(f"/api/reviews/{rid}/decision", json=decision).status_code, 403
+        )
+        self.assertEqual(
+            beta.post(f"/api/reviews/{rid}/decision", json=decision).status_code, 404
+        )
+        approved = reviewer.post(f"/api/reviews/{rid}/decision", json=decision)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["review"]["updated_by"], "alpha-reviewer")
+        self.assertNotIn("forged-reviewer", approved.text)
+
+        rep = reviewer.post(
+            "/api/reports/generate",
+            json={
+                "client_id": cid,
+                "report_type": "GST_RECONCILIATION",
+                "period": "Nov 2026",
+                "format": "CSV",
+            },
+        )
+        self.assertEqual(rep.status_code, 200, rep.text)
+        url = rep.json()["download_url"]
+        self.assertEqual(reviewer.get(url).status_code, 200)
+        self.assertEqual(beta.get(url).status_code, 404)
+        self.assertEqual(
+            beta.post("/api/reports/generate", json={"client_id": cid}).status_code, 404
+        )
+        self.assertNotIn(cid, beta.get("/api/dashboard").text)
+        self.assertIn(cid, admin.get("/api/dashboard").text)
+        self.assertEqual(reviewer.get("/api/security/audit").status_code, 403)
+        audit = admin.get("/api/security/audit").json()["events"]
+        self.assertTrue(
+            any(
+                e["actor"] == "alpha-reviewer"
+                and e["target"] == "/api/reviews/{review_id}/decision"
+                and e["outcome"] == "success"
+                for e in audit
+            )
+        )
+        self.assertTrue(
+            all(
+                e["actor"] == "beta-admin"
+                for e in beta.get("/api/security/audit").json()["events"]
+            )
+        )
+        self.assertNotIn("Checked synthetic invoices", str(audit))
+        actor = self.store.session(admin.cookies.get(COOKIE))
+        root = self.store.database(actor).parent / "backend"
+        self.assertTrue(all(p.is_relative_to(root / "uploads") for p in paths))
+        self.assertEqual(len(list((root / "reports").glob("*.csv"))), 1)
+        self.assertFalse((self.root / "legacy.db").exists())
+
+    def test_independent_decision_and_racing_reviewers(self):
+        admin = self.client("alpha-admin")
+        reviewer = self.client("alpha-reviewer")
+        staff = self.client("alpha-staff")
+        body = {
+            "client_id": "c1",
+            "period": "Nov 2026",
+            "proposed_action": "Confirm evidence",
+            "draft_content": "Request invoice",
+            "updated_by": "fake-author",
+        }
+        decision = {"action": "APPROVE_DRAFT"}
+
+        def submit(client):
+            response = client.post("/api/reviews", json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            review = response.json()["review"]
+            self.assertNotEqual(review["updated_by"], "fake-author")
+            return "/api/reviews/" + review["id"] + "/decision"
+
+        url = submit(admin)
+        self.assertEqual(admin.post(url, json=decision).status_code, 403)
+        self.assertEqual(
+            reviewer.post(url, json={"action": "REQUEST_MORE_EVIDENCE"}).status_code,
+            200,
+        )
+        self.assertEqual(admin.post(url, json=decision).status_code, 403)
+        self.assertEqual(reviewer.post(url, json=decision).status_code, 200)
+        self.assertEqual(
+            admin.post(
+                "/api/approvals/legacy", json={"decision": "approved"}
+            ).status_code,
+            403,
+        )
+        url = submit(staff)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(lambda c: c.post(url, json=decision), [admin, reviewer])
+            )
+        self.assertEqual(sorted(r.status_code for r in results), [200, 400])
+        self.assertEqual(
+            len(next(r for r in results if r.status_code == 200).json()["decisions"]), 1
+        )
+
+    def test_parallel_scope_and_reset(self):
+        # Independent clients with identical identifiers can hold different values.
+        a = self.client("alpha-admin")
+        b = self.client("beta-admin")
+        for c, name in [(a, "Alpha parallel"), (b, "Beta parallel")]:
+            self.assertEqual(
+                c.post(
+                    "/api/clients", json={"id": "shared-key", "name": name}
+                ).status_code,
+                201,
+            )
+
+        def read(i):
+            c = a if i % 2 == 0 else b
+            return c.get("/api/clients/shared-key").json()["client"]["name"]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(
+                list(pool.map(read, range(16))), ["Alpha parallel", "Beta parallel"] * 8
+            )
+        self.assertEqual(db.get_db_path(), self.root / "legacy.db")
+        self.assertFalse(db.get_db_path().exists())
+
+    def test_scoped_evidence_and_duplicate_review(self):
+        staff = self.client("alpha-staff")
+        admin = self.client("alpha-admin")
+        cid = "evidence-client"
+        self.assertEqual(
+            admin.post(
+                "/api/clients", json={"id": cid, "name": "Evidence sample"}
+            ).status_code,
+            201,
+        )
+        docs = []
+        for filename, category in [
+            ("purchase_register_nov2026.csv", "PURCHASE_REGISTER"),
+            ("gstr2b_export_nov2026.csv", "GSTR_2B"),
+        ]:
+            result = staff.post(
+                "/api/documents/upload",
+                data={
+                    "client_id": cid,
+                    "period": "2026-11",
+                    "document_category": category,
+                },
+                files={
+                    "file": (
+                        filename,
+                        (ROOT / "sample_data" / filename).read_bytes(),
+                        "text/csv",
+                    )
+                },
+            )
+            docs.append(result.json()["document"]["id"])
+        body = {
+            "client_id": cid,
+            "period": "2026-11",
+            "purchase_document_id": docs[0],
+            "gstr2b_document_id": docs[0],
+        }
+        self.assertEqual(staff.post("/api/reconcile/gst", json=body).status_code, 400)
+        body["gstr2b_document_id"] = docs[1]
+        run = staff.post("/api/reconcile/gst", json=body).json()
+        finding = staff.get("/api/reconcile/" + run["run_id"] + "/findings").json()[
+            "findings"
+        ][0]
+        request = {
+            "client_id": cid,
+            "period": "2026-11",
+            "finding_id": finding["id"],
+            "evidence": "untrusted text",
+            "proposed_action": "Check supplier",
+            "draft_content": "Check invoice",
+        }
+        for change in ({"client_id": "c1"}, {"period": "2026-10"}):
+            self.assertEqual(
+                staff.post("/api/reviews", json={**request, **change}).status_code, 404
+            )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(lambda c: c.post("/api/reviews", json=request), [admin, staff])
+            )
+        self.assertEqual(sorted(r.status_code for r in results), [200, 409])
+        review = next(r for r in results if r.status_code == 200).json()["review"]
+        self.assertIn(run["run_id"], review["evidence"])
+        self.assertNotIn("untrusted text", review["evidence"])
+        for month, present in [("2026-10", False), ("2026-11", True)]:
+            report = admin.post(
+                "/api/reports/generate",
+                json={
+                    "client_id": cid,
+                    "period": month,
+                    "report_type": "REVIEW_SUMMARY",
+                    "format": "CSV",
+                },
+            ).json()
+            self.assertEqual(
+                review["id"] in admin.get(report["download_url"]).text, present
+            )
+
+    def test_audit_unavailable_blocks_write(self):
+        import sqlite3
+
+        admin = self.client("alpha-admin")
+        with patch.object(
+            self.store, "audit", side_effect=sqlite3.OperationalError("offline")
+        ):
+            result = admin.post(
+                "/api/clients", json={"id": "blocked-audit", "name": "Must not persist"}
+            )
+            self.assertEqual(result.status_code, 503)
+        self.assertEqual(admin.get("/api/clients/blocked-audit").status_code, 404)
+
+    def test_csv_cell_text_and_numbers(self):
+        from app.services.reporting import _spreadsheet_cell
+
+        for value in ["=1+1", "  +12", "\t@sample", "\ufeff-2"]:
+            self.assertEqual(_spreadsheet_cell(value), "'" + value)
+        self.assertEqual(_spreadsheet_cell(-123), -123)
+        self.assertEqual(_spreadsheet_cell("INV-01"), "INV-01")
+
+    def test_scope_file_pointer_and_logout(self):
+        c = self.client("beta-admin")
+        actor = self.store.session(c.cookies.get(COOKIE))
+        root = self.store.database(actor).parent / "backend"
+        # Simulate an invalid legacy file pointer in a scoped database.
+        c.get("/api/clients")
+        outside = self.root / "private-outside.csv"
+        outside.write_text("outside")
+        with firm_scope(root, actor["username"]):
+            db.save_report_record(
+                {
+                    "id": "invalid-pointer",
+                    "client_id": "c1",
+                    "report_type": "GST_RECONCILIATION",
+                    "period": "Nov 2026",
+                    "format": "CSV",
+                    "file_path": str(outside),
+                    "payload": {},
+                }
+            )
+        self.assertEqual(
+            c.get("/api/reports/invalid-pointer/download").status_code, 404
+        )
+        new = TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+        self.assertEqual(
+            new.post(
+                "/api/security/login",
+                json={"username": "beta-admin", "password": PASSWORD},
+            ).status_code,
+            200,
+        )
+        new.headers["X-CA360-Session"] = new.get("/api/security/session").json()[
+            "context"
+        ]
+        token = new.cookies.get(COOKIE)
+        self.assertEqual(new.post("/api/security/logout").status_code, 200)
+        new.cookies.set(COOKIE, token)
+        self.assertEqual(new.get("/api/security/session").status_code, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

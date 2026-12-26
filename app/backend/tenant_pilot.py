@@ -1,0 +1,297 @@
+"""Authenticated local CA360 API pilot; never use the legacy server for private data.
+
+Run with python -m app.backend.tenant_pilot. Shares the CSV Desk identity store,
+but uses independent per-firm main backend databases, uploads and reports.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import importlib.util
+import json
+import secrets
+import sqlite3
+from pathlib import Path
+from threading import Lock
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.routing import compile_path
+
+from app.backend.main import app as legacy
+from app.database import db
+from app.security.scope import firm_scope
+
+# Reuse the identical security implementation shipped in the standalone CSV Desk.
+# The static path is repository-owned; never import from a request-controlled path.
+_SOURCE = Path(__file__).resolve().parents[2] / "csv-desk" / "preview" / "security.py"
+_spec = importlib.util.spec_from_file_location("ca360_local_identity", _SOURCE)
+identity = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(identity)
+
+HOST = "127.0.0.1"
+PORT = 43170
+DEFAULT = Path.home() / ".ca360-secure-pilot"
+COOKIE = "ca360_backend_session"
+MAX_BODY = 22 * 1024 * 1024
+ALL = frozenset(("staff", "reviewer", "admin"))
+STAFF = frozenset(("staff", "admin"))
+REVIEW = frozenset(("reviewer", "admin"))
+ADMIN = frozenset(("admin",))
+
+# Explicit method + route permissions. New or legacy routes are unavailable
+# until reviewed. Never authorize arbitrary paths by an /api prefix.
+ROUTES = {
+    "GET": {
+        ALL: (
+            "/api/dashboard",
+            "/api/clients",
+            "/api/clients/{client_id}",
+            "/api/clients/{client_id}/missing-documents",
+            "/api/documents",
+            "/api/documents/{doc_id}",
+            "/api/reconcile/{run_id}",
+            "/api/reconcile/{run_id}/findings",
+            "/api/reconciliation/demo",
+            "/api/findings",
+            "/api/findings/{finding_id}",
+            "/api/tasks",
+            "/api/tasks/{task_id}",
+            "/api/reviews",
+            "/api/approvals",
+            "/api/reports",
+            "/api/reports/{client_id}",
+            "/api/reports/{client_id}/pdf",
+            "/api/reports/{report_id}/download",
+            "/api/activity",
+            "/api/regulations",
+            "/api/regulatory/updates",
+        ),
+        ADMIN: ("/api/audit-logs",),
+    },
+    "POST": {
+        STAFF: (
+            "/api/clients/{client_id}/select",
+            "/api/documents/check",
+            "/api/documents/upload",
+            "/api/reconcile/gst",
+            "/api/reconciliation/run",
+            "/api/verify",
+            "/api/tasks",
+            "/api/reviews",
+            "/api/findings/{finding_id}/notes",
+        ),
+        REVIEW: ("/api/reviews/{review_id}/decision",),
+        ALL: ("/api/reports/generate",),
+        ADMIN: (
+            "/api/clients",
+            "/api/clients/{client_id}/archive",
+            "/api/clients/{client_id}/restore",
+        ),
+    },
+    "PATCH": {STAFF: ("/api/tasks/{task_id}",), ADMIN: ("/api/clients/{client_id}",)},
+    "DELETE": {ADMIN: ("/api/documents/{doc_id}", "/api/tasks/{task_id}")},
+}
+COMPILED = [
+    (method, compile_path(path)[0], roles, path)
+    for method, policies in ROUTES.items()
+    for roles, paths in policies.items()
+    for path in paths
+]
+
+
+def route_policy(method, path):
+    for allowed_method, pattern, roles, template in COMPILED:
+        if method == allowed_method and pattern.fullmatch(path):
+            return roles, template
+    return frozenset(), None
+
+
+def response(status, message):
+    return JSONResponse(
+        {"detail": message},
+        status_code=status,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+def create_pilot(data_dir=DEFAULT, port=PORT):
+    store = identity.Security(data_dir)
+    api = FastAPI(
+        title="CA360 authenticated synthetic API pilot",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    api.state.security = store
+    init_lock = Lock()
+    initialized = set()
+    origin = f"http://{HOST}:{port}"
+
+    def initialize(root):
+        # ContextVars are copied to the worker; do not mutate process env.
+        with init_lock:
+            if root not in initialized:
+                db.ensure_initialized()
+                with db.transaction() as conn:
+                    conn.execute("""CREATE TABLE IF NOT EXISTS review_authors(
+                        review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+                        username TEXT NOT NULL)""")
+                initialized.add(root)
+
+    @api.middleware("http")
+    async def security_boundary(request: Request, call_next):
+        path = request.url.path
+        method = request.method
+        # Strict host and same-origin writes. No permissive CORS in this layer.
+        if request.headers.getlist("host") != [f"{HOST}:{port}"]:
+            return response(403, "Local requests only.")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return response(403, "Cross-site requests denied.")
+        if method not in ("GET", "HEAD"):
+            if request.headers.getlist("origin") != [origin] or request.headers.get(
+                "transfer-encoding"
+            ):
+                return response(403, "Same-origin requests required.")
+            lengths = request.headers.getlist("content-length")
+            try:
+                size = (
+                    int(lengths[0]) if len(lengths) == 1 else 0 if not lengths else -1
+                )
+            except ValueError:
+                size = -1
+            if not 0 <= size <= MAX_BODY:
+                return response(413, "Invalid request length.")
+
+        token = request.cookies.get(COOKIE, "")
+        public = {"/": "index.html", "/desk.js": "desk.js", "/desk.css": "desk.css"}
+        if method == "GET" and path in public:
+            return FileResponse(
+                Path(__file__).with_name("pilot_ui") / public[path],
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
+                },
+            )
+        try:
+            if path == "/api/security/login" and method == "POST":
+                if (
+                    size > 4096
+                    or request.headers.get("content-type") != "application/json"
+                ):
+                    return response(400, "Expected bounded JSON login.")
+                body = await request.json()
+                if not isinstance(body, dict) or set(body) != {"username", "password"}:
+                    return response(400, "Invalid login.")
+                new_token = await run_in_threadpool(
+                    store.login, body["username"], body["password"]
+                )
+                try:
+                    previous = await run_in_threadpool(store.session, token)
+                    await run_in_threadpool(store.logout, token, previous)
+                except identity.Denied:
+                    pass
+                result = JSONResponse(
+                    {"ok": True}, headers={"Cache-Control": "no-store"}
+                )
+                result.set_cookie(
+                    COOKIE,
+                    new_token,
+                    max_age=identity.TTL,
+                    httponly=True,
+                    samesite="strict",
+                    path="/",
+                )
+                return result
+
+            actor = await run_in_threadpool(store.session, token)
+            context = identity.token_digest(token)[:32]
+            if path == "/api/security/session" and method == "GET":
+                return JSONResponse(
+                    {
+                        **{k: actor[k] for k in ("username", "role", "name")},
+                        "context": context,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+            if not hmac.compare_digest(
+                request.headers.get("x-ca360-session", "").encode(), context.encode()
+            ):
+                return response(409, "Session changed. Sign in again.")
+            if path == "/api/security/logout" and method == "POST":
+                await run_in_threadpool(store.logout, token, actor)
+                result = JSONResponse(
+                    {"ok": True}, headers={"Cache-Control": "no-store"}
+                )
+                result.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
+                return result
+            if path == "/api/security/audit" and method == "GET":
+                outcome = "success" if actor["role"] == "admin" else "denied"
+                await run_in_threadpool(
+                    store.audit, actor, "audit.read", outcome, secrets.token_hex(12)
+                )
+                if actor["role"] != "admin":
+                    return response(403, "Administrator access required.")
+                return JSONResponse(
+                    {"events": await run_in_threadpool(store.history, actor)},
+                    headers={"Cache-Control": "no-store"},
+                )
+            allowed, template = route_policy(method, path)
+            rid = secrets.token_hex(12)
+            event = "backend." + method.lower()
+            target = template or "unlisted-route"
+            if actor["role"] not in allowed:
+                await run_in_threadpool(
+                    store.audit, actor, event, "denied", rid, target
+                )
+                return response(403, "Operation not permitted in this pilot.")
+            # Only a server-resolved firm path may be used. Never use headers or
+            # request parameters as tenant identifiers.
+            root = store.database(actor).parent / "backend"
+            await run_in_threadpool(store.audit, actor, event, "attempt", rid, target)
+            with firm_scope(root, actor["username"]):
+                try:
+                    await run_in_threadpool(initialize, root)
+                    result = await call_next(request)
+                except Exception:  # noqa: BLE001 - fail closed without exposing backend details
+                    await run_in_threadpool(
+                        store.audit, actor, event, "error", rid, target
+                    )
+                    return response(503, "Workspace unavailable.")
+                outcome = "success" if result.status_code < 400 else "rejected"
+                await run_in_threadpool(store.audit, actor, event, outcome, rid, target)
+            result.headers["Cache-Control"] = "no-store"
+            result.headers["X-Content-Type-Options"] = "nosniff"
+            # Remove cross-origin authorization inherited from the legacy app.
+            for header in tuple(result.headers.keys()):
+                if header.lower().startswith("access-control-"):
+                    del result.headers[header]
+            return result
+        except identity.Denied:
+            return response(401, "Sign in required or credentials unavailable.")
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return response(400, "Invalid request.")
+        except (sqlite3.Error, OSError):
+            return response(503, "Workspace unavailable. Reload before retrying.")
+
+    # Mounted application does not run its standalone lifespan, which seeds a
+    # legacy shared database. Initialization occurs inside the authenticated scope.
+    api.mount("/", legacy)
+    return api
+
+
+def main():
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT)
+    args = parser.parse_args()
+    uvicorn.run(create_pilot(args.data_dir), host=HOST, port=PORT, access_log=False)
+
+
+if __name__ == "__main__":
+    main()

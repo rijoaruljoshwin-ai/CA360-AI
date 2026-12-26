@@ -1,0 +1,139 @@
+"""Optional end-to-end Chromium check. Uses temporary credentials and two firms."""
+
+import os
+import socket
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+import uvicorn
+from playwright.sync_api import expect, sync_playwright
+
+from app.backend.tenant_pilot import create_pilot
+
+SAMPLES = Path(__file__).resolve().parents[1] / "sample_data"
+PASSWORD = "browse-synthetic-only"
+
+
+def sign_in(page, user, url):
+    page.goto(url)
+    page.get_by_label("Username").fill(user)
+    page.get_by_label("Password").fill(PASSWORD)
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.locator("#status")).to_have_text("Ready.")
+    expect(page.locator("#identity")).to_contain_text(user)
+    page.locator("#client").select_option("c1")
+    expect(page.locator("#refresh")).to_be_enabled()
+
+
+def main():
+    with TemporaryDirectory() as tmp, socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+        app = create_pilot(Path(tmp), port)
+        for firm, user, role in [
+            ("Alpha", "clerk", "staff"),
+            ("Alpha", "partner", "reviewer"),
+            ("Beta", "manager", "admin"),
+        ]:
+            app.state.security.provision(firm, user, role, PASSWORD)
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="error", access_log=False)
+        )
+        worker = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        worker.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            assert server.started
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(
+                    executable_path=os.getenv("CA360_CHROMIUM")
+                )
+                errors = []
+
+                def page_for(user, width):
+                    page = browser.new_context(
+                        viewport={"width": width, "height": 820}
+                    ).new_page()
+                    page.set_default_timeout(5000)
+                    page.on("pageerror", lambda err: errors.append(str(err)))
+                    sign_in(page, user, url)
+                    return page
+
+                staff = page_for("clerk", 390)
+                staff.locator("#import summary").click()
+                staff.locator("[name=books]").set_input_files(
+                    SAMPLES / "purchase_register_nov2026.csv"
+                )
+                staff.locator("[name=tax]").set_input_files(
+                    SAMPLES / "gstr2b_export_nov2026.csv"
+                )
+                staff.get_by_text("Run reconciliation", exact=True).click()
+                expect(staff.locator("#status")).to_contain_text("Exceptions found 2")
+                assert staff.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                draft = "Please verify the invoice against the purchase register."
+                form = staff.locator("#findings form").first
+                form.locator("textarea").fill(draft)
+                form.locator("button").click()
+                expect(staff.locator("#status")).to_contain_text("Submitted")
+                expect(staff.locator("#reviews")).to_contain_text(draft)
+                expect(staff.locator("#reviews button")).to_have_count(0)
+                other = page_for("manager", 360)
+                expect(other.locator("#reviews")).not_to_contain_text(draft)
+                other.locator("#audit summary").click()
+                expect(other.locator("#events")).to_contain_text("manager")
+                assert other.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                reviewer = page_for("partner", 1280)
+                card = reviewer.locator("#reviews article").filter(has_text=draft)
+                card.locator("select").select_option("APPROVE_DRAFT")
+                card.locator("textarea").fill("Evidence checked.")
+                card.locator("button").click()
+                expect(reviewer.locator("#status")).to_contain_text("Decision recorded")
+                staff.locator("#refresh").click()
+                expect(staff.locator("#refresh")).to_be_enabled()
+                staff.locator("#filter").select_option("closed")
+                expect(staff.locator("#reviews")).to_contain_text("Evidence checked.")
+                reviewer.locator("#export summary").click()
+                with reviewer.expect_download() as download:
+                    reviewer.get_by_text("Download review CSV").click()
+                content = download.value.path().read_text()
+                assert (
+                    "clerk" in content
+                    and "partner" in content
+                    and "Evidence checked." in content
+                )
+                app.state.security.manage_account("Alpha", "clerk", "disable")
+                staff.locator("#refresh").click()
+                expect(staff.locator("#login")).to_be_visible()
+                expect(staff.locator("#reviews")).to_be_empty()
+                switched = reviewer.context.new_page()
+                sign_in(switched, "manager", url)
+                expect(reviewer.locator("#login")).to_be_visible()
+                expect(reviewer.locator("#reviews")).to_be_empty()
+                switched.locator("#logout").click()
+                expect(switched.locator("#login")).to_be_visible()
+                # Return to the original firm and verify an explicit sign-out too.
+                sign_in(reviewer, "partner", url)
+                reviewer.locator("#logout").click()
+                expect(reviewer.locator("#login")).to_be_visible()
+                assert not errors, errors
+                browser.close()
+                print(
+                    "Passed: reconciliation, independent review, firm separation, mobile width, revocation and logout."
+                )
+        finally:
+            server.should_exit = True
+            worker.join(5)
+
+
+if __name__ == "__main__":
+    main()

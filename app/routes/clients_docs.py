@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from pathlib import Path
+from app.security.scope import directory, file_within
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -93,7 +94,7 @@ def validate_upload_basics(filename: Optional[str], content: bytes, allowed_exts
 def _store_upload_safely(client_id: str, doc_id: str, safe_name: str, content: bytes) -> str:
     clean_cid = re.sub(r"[^A-Za-z0-9_\-]", "_", client_id)
     clean_name = re.sub(r"[^A-Za-z0-9._\-]", "_", safe_name)
-    client_dir = UPLOADS_DIR / clean_cid
+    client_dir = directory("uploads", UPLOADS_DIR) / clean_cid
     client_dir.mkdir(parents=True, exist_ok=True)
     target = client_dir / f"{doc_id}_{clean_name}"
     target.write_bytes(content)
@@ -254,7 +255,9 @@ def delete_document_route(doc_id: str):
             conn=conn,
         )
     if doc.get("storage_path"):
-        Path(doc["storage_path"]).unlink(missing_ok=True)
+        path = Path(doc["storage_path"])
+        if file_within(path, "uploads"):
+            path.unlink(missing_ok=True)
     return {"deleted": True, "document_id": doc_id}
 
 
