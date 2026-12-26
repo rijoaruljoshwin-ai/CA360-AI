@@ -346,3 +346,68 @@ class AIFeedbackORM(Base):
     rating: Mapped[str] = mapped_column(String(16), nullable=False)  # "up" | "down"
     correction: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIEmailQueueORM(Base):
+    __tablename__ = "ai_email_queue"
+    __table_args__ = (Index("ix_ai_email_queue_client_status", "client_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    direction: Mapped[str] = mapped_column(String(16), nullable=False, default="OUTBOUND")
+    to_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    from_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    purpose: Mapped[str] = mapped_column(String(128), nullable=False, default="DOC_REMINDER")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_APPROVAL")
+    provider_status: Mapped[str] = mapped_column(String(64), nullable=False, default="email_unconfigured")
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewer_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ClientCommPrefsORM(Base):
+    __tablename__ = "client_comm_prefs"
+
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), primary_key=True)
+    email_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    call_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    whatsapp_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    preferred_channel: Mapped[str] = mapped_column(String(32), nullable=False, default="email")
+    contact_phone: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIWorkflowORM(Base):
+    __tablename__ = "ai_workflows"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    trigger_event: Mapped[str] = mapped_column(String(128), nullable=False)
+    actions_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIWorkflowRunORM(Base):
+    __tablename__ = "ai_workflow_runs"
+    __table_args__ = (Index("ix_ai_workflow_runs_wf_client", "workflow_id", "client_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), ForeignKey("ai_workflows.id", ondelete="CASCADE"), nullable=False)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    actions_taken_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)

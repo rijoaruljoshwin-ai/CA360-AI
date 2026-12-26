@@ -1,5 +1,5 @@
 import {
-  BarChart3, Bot, Building2, CalendarDays, ChevronLeft, ChevronRight, FileText,
+  BarChart3, Bot, Building2, CalendarDays, ChevronLeft, ChevronRight, Cpu, FileText,
   LayoutDashboard, LifeBuoy, ListTodo, Settings, ShieldCheck, ScrollText,
   Scale, X,
 } from 'lucide-react';
@@ -23,6 +23,7 @@ const NAV = [
     section: 'Intelligence',
     items: [
       { to: '/app/assistant', label: 'CA360 Assistant', icon: Bot },
+      { to: '/app/ai-control', label: 'AI Control Center', icon: Cpu },
       { to: '/app/regulatory', label: 'Regulatory Updates', icon: ScrollText },
       { to: '/app/calendar', label: 'Compliance Calendar', icon: CalendarDays },
     ],

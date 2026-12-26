@@ -2352,3 +2352,367 @@ def list_ai_feedback(client_id: Optional[str] = None, limit: int = 30, conn: Opt
         else:
             rows = c.execute("SELECT * FROM ai_feedback ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+
+# --- Email Automation Queue, Client Communication Consent & Workflow Automation ---
+
+
+def _row_to_email_item(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        ev_ids = json.loads(row["evidence_ids_json"] or "[]")
+    except Exception:
+        ev_ids = []
+    return {
+        "id": row["id"],
+        "client_id": row["client_id"],
+        "period": row["period"],
+        "direction": row["direction"],
+        "to_email": row["to_email"],
+        "from_email": row["from_email"],
+        "subject": row["subject"],
+        "body": row["body"],
+        "summary": row["summary"],
+        "purpose": row["purpose"],
+        "evidence_ids": ev_ids if isinstance(ev_ids, list) else [],
+        "status": row["status"],
+        "provider_status": row["provider_status"],
+        "approved_by": row["approved_by"],
+        "approved_at": row["approved_at"],
+        "reviewer_note": row["reviewer_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_email_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Persist an outbound email draft (PENDING_APPROVAL) or logged inbound email (RECEIVED)."""
+    eid = data.get("id") or f"EML-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    direction = (data.get("direction") or "OUTBOUND").upper()
+    default_status = "RECEIVED" if direction == "INBOUND" else "PENDING_APPROVAL"
+    status = (data.get("status") or default_status).upper()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_email_queue (
+                id, client_id, period, direction, to_email, from_email, subject, body,
+                summary, purpose, evidence_ids_json, status, provider_status,
+                approved_by, approved_at, reviewer_note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+            """,
+            (
+                eid,
+                data["client_id"],
+                data.get("period") or "",
+                direction,
+                (data.get("to_email") or "").strip(),
+                (data.get("from_email") or "").strip(),
+                (data.get("subject") or "").strip(),
+                data.get("body") or "",
+                data.get("summary") or "",
+                (data.get("purpose") or "DOC_REMINDER").strip(),
+                json.dumps(data.get("evidence_ids") or []),
+                status,
+                data.get("provider_status") or "email_unconfigured",
+                (data.get("reviewer_note") or "").strip(),
+                ts,
+                ts,
+            ),
+        )
+        add_audit_log(
+            client_id=data["client_id"],
+            agent_name="CA360 Email Automation",
+            action=f"EMAIL_{status}",
+            permission_check=status,
+            detail=f"{direction}: {data.get('subject') or ''}",
+            related_record_id=eid,
+            conn=c,
+        )
+        row = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (eid,)).fetchone()
+        return _row_to_email_item(row)
+
+
+def list_email_queue(
+    client_id: Optional[str] = None,
+    direction: Optional[str] = None,
+    status: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if client_id:
+        clauses.append("client_id = ?")
+        params.append(client_id)
+    if direction:
+        clauses.append("UPPER(direction) = UPPER(?)")
+        params.append(direction)
+    if status:
+        clauses.append("UPPER(status) = UPPER(?)")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _use_conn(conn) as c:
+        rows = c.execute(f"SELECT * FROM ai_email_queue {where} ORDER BY created_at DESC", params).fetchall()
+        return [_row_to_email_item(r) for r in rows]
+
+
+def decide_email_item(
+    email_id: str,
+    decision: str,
+    reviewer: str = "Partner CA",
+    reviewer_note: str = "",
+    provider_status: str = "email_unconfigured",
+    sent: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
+    clean_dec = (decision or "").strip().upper()
+    if clean_dec not in ("APPROVE", "REJECT"):
+        raise ValueError("Decision must be APPROVE or REJECT.")
+    new_status = ("SENT_SMTP" if sent else "APPROVED_READY") if clean_dec == "APPROVE" else "REJECTED"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (email_id,)).fetchone()
+        if not row:
+            return None
+        c.execute(
+            """
+            UPDATE ai_email_queue
+            SET status = ?, approved_by = ?, approved_at = ?, reviewer_note = ?, provider_status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_status, reviewer, ts, reviewer_note.strip(), provider_status, ts, email_id),
+        )
+        add_audit_log(
+            client_id=row["client_id"],
+            agent_name=reviewer,
+            action=f"EMAIL_{new_status}",
+            permission_check="HUMAN_APPROVED" if clean_dec == "APPROVE" else "REJECTED",
+            detail=f"Email {email_id} marked {new_status} ({provider_status})",
+            related_record_id=email_id,
+            conn=c,
+        )
+        updated = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (email_id,)).fetchone()
+        return _row_to_email_item(updated)
+
+
+def get_client_comm_prefs(client_id: str, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM client_comm_prefs WHERE client_id = ?", (client_id,)).fetchone()
+        if row:
+            return {
+                "client_id": row["client_id"],
+                "email_consent": bool(row["email_consent"]),
+                "call_consent": bool(row["call_consent"]),
+                "whatsapp_consent": bool(row["whatsapp_consent"]),
+                "preferred_language": row["preferred_language"],
+                "preferred_channel": row["preferred_channel"],
+                "contact_phone": row["contact_phone"],
+                "updated_at": row["updated_at"],
+            }
+        return {
+            "client_id": client_id,
+            "email_consent": True,
+            "call_consent": True,
+            "whatsapp_consent": False,
+            "preferred_language": "en",
+            "preferred_channel": "email",
+            "contact_phone": "",
+            "updated_at": "",
+        }
+
+
+def upsert_client_comm_prefs(client_id: str, data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    current = get_client_comm_prefs(client_id, conn=conn)
+    ts = now_str()
+    merged = {
+        "email_consent": bool(data.get("email_consent", current["email_consent"])),
+        "call_consent": bool(data.get("call_consent", current["call_consent"])),
+        "whatsapp_consent": bool(data.get("whatsapp_consent", current["whatsapp_consent"])),
+        "preferred_language": (data.get("preferred_language") or current["preferred_language"] or "en").strip().lower(),
+        "preferred_channel": (data.get("preferred_channel") or current["preferred_channel"] or "email").strip().lower(),
+        "contact_phone": (data.get("contact_phone") if data.get("contact_phone") is not None else current["contact_phone"]).strip(),
+    }
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT OR REPLACE INTO client_comm_prefs (
+                client_id, email_consent, call_consent, whatsapp_consent,
+                preferred_language, preferred_channel, contact_phone, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                client_id,
+                1 if merged["email_consent"] else 0,
+                1 if merged["call_consent"] else 0,
+                1 if merged["whatsapp_consent"] else 0,
+                merged["preferred_language"],
+                merged["preferred_channel"],
+                merged["contact_phone"],
+                ts,
+            ),
+        )
+    return {"client_id": client_id, **merged, "updated_at": ts}
+
+
+def ensure_default_ai_workflows(conn: Optional[sqlite3.Connection] = None) -> None:
+    defaults = [
+        (
+            "wf-new-client",
+            "WORKFLOW_A_NEW_CLIENT",
+            "Workflow A — New Client Onboarding",
+            "Prepares welcome email draft and onboarding call script for Partner CA approval.",
+            "CLIENT_CREATED",
+            ["draft_welcome_email", "queue_onboarding_call"],
+        ),
+        (
+            "wf-doc-followup",
+            "WORKFLOW_B_DOC_FOLLOWUP",
+            "Workflow B — Missing Document Follow-Up",
+            "Checks missing checklist documents, honors client consent, and queues reminder email draft.",
+            "DOCUMENT_MISSING",
+            ["check_consent", "draft_doc_reminder_email"],
+        ),
+        (
+            "wf-payment-followup",
+            "WORKFLOW_C_PAYMENT_FOLLOWUP",
+            "Workflow C — Invoice & GST Exception Follow-Up",
+            "Identifies open GST reconciliation discrepancies and queues email + bilingual call script drafts.",
+            "EXCEPTION_DETECTED",
+            ["check_consent", "draft_exception_email", "queue_followup_call"],
+        ),
+        (
+            "wf-client-enquiry",
+            "WORKFLOW_D_CLIENT_ENQUIRY",
+            "Workflow D — Client Enquiry Routing",
+            "Matches client context, summarizes enquiry, and logs escalation for Partner CA review.",
+            "INBOUND_ENQUIRY",
+            ["summarize_enquiry", "flag_ca_review"],
+        ),
+        (
+            "wf-accounting-review",
+            "WORKFLOW_E_ACCOUNTING_REVIEW",
+            "Workflow E — Accounting Review Escalation",
+            "Flags incomplete client records and creates an idempotent accountant review task.",
+            "INCOMPLETE_RECORDS",
+            ["flag_accountant_task"],
+        ),
+    ]
+    ts = now_str()
+    with _use_conn(conn) as c:
+        for wid, code, name, desc, trigger, actions in defaults:
+            c.execute(
+                """
+                INSERT OR IGNORE INTO ai_workflows (
+                    id, code, name, description, trigger_event, actions_json, enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (wid, code, name, desc, trigger, json.dumps(actions), ts, ts),
+            )
+
+
+def list_ai_workflows(conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    ensure_default_ai_workflows(conn=conn)
+    with _use_conn(conn) as c:
+        rows = c.execute("SELECT * FROM ai_workflows ORDER BY code ASC").fetchall()
+        out = []
+        for r in rows:
+            try:
+                actions = json.loads(r["actions_json"] or "[]")
+            except Exception:
+                actions = []
+            out.append(
+                {
+                    "id": r["id"],
+                    "code": r["code"],
+                    "name": r["name"],
+                    "description": r["description"],
+                    "trigger_event": r["trigger_event"],
+                    "actions": actions,
+                    "enabled": bool(r["enabled"]),
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+            )
+        return out
+
+
+def set_ai_workflow_enabled(workflow_id: str, enabled: bool, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    ensure_default_ai_workflows(conn=conn)
+    ts = now_str()
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_workflows WHERE id = ? OR code = ?", (workflow_id, workflow_id)).fetchone()
+        if not row:
+            return None
+        c.execute("UPDATE ai_workflows SET enabled = ?, updated_at = ? WHERE id = ?", (1 if enabled else 0, ts, row["id"]))
+        return next((w for w in list_ai_workflows(conn=c) if w["id"] == row["id"]), None)
+
+
+def record_workflow_run(
+    workflow_id: str,
+    client_id: str,
+    period: str,
+    status: str,
+    summary: str,
+    actions_taken: List[Dict[str, Any]],
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    rid = f"WFR-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_workflow_runs (
+                id, workflow_id, client_id, period, status, summary, actions_taken_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (rid, workflow_id, client_id, period, status, summary, json.dumps(actions_taken), ts),
+        )
+        add_audit_log(
+            client_id=client_id,
+            agent_name="CA360 Workflow Engine",
+            action=f"WORKFLOW_{status}",
+            permission_check=status,
+            detail=f"{workflow_id}: {summary}",
+            related_record_id=rid,
+            conn=c,
+        )
+        return {
+            "id": rid,
+            "workflow_id": workflow_id,
+            "client_id": client_id,
+            "period": period,
+            "status": status,
+            "summary": summary,
+            "actions_taken": actions_taken,
+            "created_at": ts,
+        }
+
+
+def list_workflow_runs(
+    client_id: Optional[str] = None,
+    limit: int = 30,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        if client_id:
+            rows = c.execute("SELECT * FROM ai_workflow_runs WHERE client_id = ? ORDER BY created_at DESC LIMIT ?", (client_id, limit)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM ai_workflow_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                taken = json.loads(r["actions_taken_json"] or "[]")
+            except Exception:
+                taken = []
+            out.append(
+                {
+                    "id": r["id"],
+                    "workflow_id": r["workflow_id"],
+                    "client_id": r["client_id"],
+                    "period": r["period"],
+                    "status": r["status"],
+                    "summary": r["summary"],
+                    "actions_taken": taken,
+                    "created_at": r["created_at"],
+                }
+            )
+        return out

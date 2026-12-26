@@ -8,6 +8,7 @@ import DocumentHub from '@/pages/DocumentHub';
 import GstReconciliation from '@/pages/GstReconciliation';
 import Audit from '@/pages/Audit';
 import Assistant from '@/pages/Assistant';
+import AIControlCenter from '@/pages/AIControlCenter';
 import Regulatory from '@/pages/Regulatory';
 import ComplianceCalendar from '@/pages/ComplianceCalendar';
 import Tasks from '@/pages/Tasks';
@@ -29,6 +30,7 @@ export default function App() {
         <Route path="/app/gst" element={<AppLayout><GstReconciliation /></AppLayout>} />
         <Route path="/app/audit" element={<AppLayout><Audit /></AppLayout>} />
         <Route path="/app/assistant" element={<AppLayout><Assistant /></AppLayout>} />
+        <Route path="/app/ai-control" element={<AppLayout><AIControlCenter /></AppLayout>} />
         <Route path="/app/regulatory" element={<AppLayout><Regulatory /></AppLayout>} />
         <Route path="/app/calendar" element={<AppLayout><ComplianceCalendar /></AppLayout>} />
         <Route path="/app/tasks" element={<AppLayout><Tasks /></AppLayout>} />
