@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CA360 Secure CSV Desk</title><link rel="stylesheet" href="/secure.css"><script defer src="/secure.js"></script></head>
+<body><main>
+<header><strong>CA360 <span>AI</span></strong><div id="identity"></div><button id="logout" hidden>Sign out</button></header>
+<p class="notice">Local authenticated pilot · Synthetic data only</p>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="login"><h1>Sign in to your firm</h1>
+<form id="sign-in"><label>Username<input name="username" required autocomplete="username" maxlength="64"></label>
+<label>Password<input type="password" name="password" required autocomplete="current-password" maxlength="128"></label>
+<button>Sign in</button></form></section>
+<section id="workspace" hidden><h1>GST reconciliation</h1>
+<div class="controls"><label>Client<select id="client"><option value="c1">Practice client 1</option><option value="c2">Practice client 2</option><option value="c3">Practice client 3</option></select></label>
+<label>Period<input id="period" type="month" min="2025-04" max="2027-03" value="2026-11"></label><button id="load">Load workspace</button></div>
+<form id="import" hidden><h2>Import a register pair</h2><div class="controls">
+<label>Purchase register<input type="file" id="books" accept=".csv" required></label>
+<label>GSTR-2B<input type="file" id="two" accept=".csv" required></label><button id="run">Run reconciliation</button></div></form>
+<section><h2>Saved runs</h2><form id="select-run"><label>Version<select id="versions"></select></label><button id="select">Switch version</button></form></section>
+<section><h2>Results</h2><div id="summary" class="metrics"></div><div id="findings"></div></section>
+<section id="review" hidden><h2>Finding history</h2><label>Finding<select id="finding"></select></label><div id="history"></div>
+<form id="case-action"><label>Action<select id="action"></select></label><label>Details<input id="detail" maxlength="100"></label><button>Save action</button></form><p id="hint"></p></section>
+<section id="audit" hidden><h2>Firm audit trail</h2><button id="refresh-audit">Refresh activity</button><div id="events"></div></section>
+</section></main></body></html>

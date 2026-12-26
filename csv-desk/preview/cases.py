@@ -7,7 +7,7 @@ from contextlib import closing
 DB=Path.home()/'.ca360-pilot'/'cases-v1.sqlite3'
 class Conflict(Exception):pass
 
-def handle(data, root, database=None):
+def handle(data, root, database=None, authenticated_actor=None):
     if not isinstance(data,dict) or set(data)!={'client','period','run','action','finding','version','detail'}:
         raise ValueError()
     client,period,run,action,fid,version,detail=(data[k] for k in ('client','period','run','action','finding','version','detail'))
@@ -31,10 +31,17 @@ def handle(data, root, database=None):
     with closing(sqlite3.connect(path,timeout=4)) as db,db:
         db.execute('CREATE TABLE IF NOT EXISTS events(client TEXT, period TEXT, run TEXT, finding TEXT, seq INTEGER, action TEXT, detail TEXT, stamp TEXT, PRIMARY KEY(client,period,run,finding,seq))')
         db.execute('BEGIN IMMEDIATE')
+        if authenticated_actor is not None and 'actor' not in {r[1] for r in db.execute('PRAGMA table_info(events)')}:
+            db.execute('ALTER TABLE events ADD COLUMN actor TEXT')
         def history():
             items={k:[] for k in valid}
             for k,n,a,d,t in db.execute('SELECT finding,seq,action,detail,stamp FROM events WHERE client=? AND period=? AND run=? ORDER BY seq',(client,period,run)):
                 if k in items:items[k].append(dict(seq=n,action=a,detail=d,stamp=t))
+            if authenticated_actor is not None:
+                for k,n,actor in db.execute('SELECT finding,seq,actor FROM events WHERE client=? AND period=? AND run=?',(client,period,run)):
+                    if k in items and actor is not None:
+                        for entry in items[k]:
+                            if entry['seq']==n:entry['actor']=actor
             return items
         if action=='read':return history()
         if fid not in valid:raise ValueError()
@@ -53,5 +60,8 @@ def handle(data, root, database=None):
             if db.execute("SELECT 1 FROM events WHERE client=? AND period=? AND action='reply' AND detail LIKE ?",(client,period,ref+' · %')).fetchone():raise Conflict()
         elif not re.fullmatch(r'CA-[0-9]{2} · .{8,80}',detail) or not detail.split(' · ',1)[1].strip() or '@' in detail:
             raise ValueError()
-        db.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?,?)',(client,period,run,fid,version+1,action,detail,datetime.now(timezone.utc).isoformat()))
+        db.execute('INSERT INTO events(client,period,run,finding,seq,action,detail,stamp) VALUES(?,?,?,?,?,?,?,?)',(client,period,run,fid,version+1,action,detail,datetime.now(timezone.utc).isoformat()))
+        if authenticated_actor is not None:
+            db.execute('UPDATE events SET actor=? WHERE client=? AND period=? AND run=? AND finding=? AND seq=?',
+                       (authenticated_actor,client,period,run,fid,version+1))
         return history()

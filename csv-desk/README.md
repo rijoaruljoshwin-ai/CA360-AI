@@ -2,6 +2,10 @@
 
 Use invented invoices and contacts only. This is a single-computer evaluation build. The login is simulated and local storage is unencrypted.
 
+## Authenticated Sprint 3 pilot
+
+A separate local authenticated CSV workspace is described in [SECURITY-SPRINT3.md](SECURITY-SPRINT3.md). The original demo below is unchanged. Both modes use synthetic data only.
+
 ## Run the first comparison
 
 Save CA360-CSV-Desk.zip in Downloads. Keep it zipped. With Python 3.11 or newer, run this in PowerShell.
