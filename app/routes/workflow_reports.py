@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import is_demo_mode
 from app.database import db
+from app.security.assignments import require_client, require_record, restricted
 from app.documents.extractor import extract_document_data
 from app.services.reporting import (
     build_report_payload,
@@ -206,12 +207,14 @@ def get_tasks(
     priority: Optional[str] = None,
     q: Optional[str] = None,
 ):
+    require_client(client_id)
     db.ensure_initialized()
     return {"tasks": db.list_tasks(client_id=client_id, status=status, priority=priority, q=q)}
 
 
 @router.get("/api/tasks/{task_id}")
 def get_task_detail(task_id: str):
+    require_record(db.get_task,task_id)
     db.ensure_initialized()
     task = db.get_task(task_id)
     if not task:
@@ -222,6 +225,11 @@ def get_task_detail(task_id: str):
 @router.post("/tasks")
 @router.post("/api/tasks")
 def add_task(body: TaskCreateRequest):
+    require_client(body.client_id)
+    if body.related_document_id:
+        require_record(db.get_document,body.related_document_id,body.client_id)
+    if body.related_finding_id:
+        require_record(db.get_finding,body.related_finding_id,body.client_id)
     db.ensure_initialized()
     with db.transaction() as conn:
         if not db.get_client(body.client_id, conn=conn):
@@ -258,6 +266,7 @@ def add_task(body: TaskCreateRequest):
 @router.patch("/tasks/{task_id}")
 @router.patch("/api/tasks/{task_id}")
 def patch_task(task_id: str, body: TaskUpdateRequest):
+    require_record(db.get_task,task_id)
     db.ensure_initialized()
     patch_data = body.model_dump(exclude_none=True)
     if not patch_data:
@@ -301,6 +310,7 @@ def delete_task_route(task_id: str, confirm: bool = Query(True)):
 
 @router.get("/api/reviews")
 def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     with db.transaction() as conn:
         reviews = db.list_reviews(client_id=client_id, status=status, conn=conn)
@@ -313,6 +323,7 @@ def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
 
 @router.post("/api/reviews")
 def submit_for_review(body: ReviewCreateRequest):
+    require_client(body.client_id)
     db.ensure_initialized()
     if not db.get_client(body.client_id):
         raise HTTPException(status_code=404, detail="Client not found")
@@ -356,6 +367,7 @@ def submit_for_review(body: ReviewCreateRequest):
 
 @router.post("/api/reviews/{review_id}/decision")
 def decide_review(review_id: str, body: ReviewDecisionRequest):
+    require_record(db.get_review,review_id)
     db.ensure_initialized()
     with db.transaction() as conn:
         if actor():
@@ -400,6 +412,7 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
 @router.get("/approvals")
 @router.get("/api/approvals")
 def get_approvals(client_id: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"approvals": db.list_approvals(client_id)}
 
@@ -436,12 +449,14 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
 
 @router.get("/api/reports")
 def list_reports(client_id: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"reports": db.list_report_records(client_id=client_id)}
 
 
 @router.post("/api/reports/generate")
 def generate_report_route(body: ReportGenerateRequest):
+    require_client(body.client_id)
     db.ensure_initialized()
     try:
         record = generate_and_store_report(
@@ -466,6 +481,7 @@ def generate_report_route(body: ReportGenerateRequest):
 
 @router.get("/api/reports/{report_id}/download")
 def download_report_route(report_id: str):
+    require_record(db.get_report_record,report_id)
     db.ensure_initialized()
     rec = db.get_report_record(report_id)
     if not rec:
@@ -498,7 +514,7 @@ def _legacy_report_summary(client_id: str, period: Optional[str] = None) -> Dict
     docs = db.list_documents(client_id, period=target_period)
     approvals = db.list_approvals(client_id)
     tasks = db.list_tasks(client_id)
-    audit_logs = db.list_audit_logs(client_id, limit=15)
+    audit_logs = [] if restricted() else db.list_audit_logs(client_id, limit=15)
     latest_rec = recs[0] if recs else None
     return {
         "client": client,
@@ -524,6 +540,7 @@ def _legacy_report_summary(client_id: str, period: Optional[str] = None) -> Dict
 @router.get("/reports/{client_id}")
 @router.get("/api/reports/{client_id}")
 def get_engagement_report(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return _legacy_report_summary(client_id, period=period)
 
@@ -531,6 +548,7 @@ def get_engagement_report(client_id: str, period: Optional[str] = None):
 @router.get("/reports/{client_id}/pdf")
 @router.get("/api/reports/{client_id}/pdf")
 def get_engagement_report_pdf(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     try:
         payload = build_report_payload(client_id, report_type="GST_RECONCILIATION", period=period)
@@ -543,6 +561,7 @@ def get_engagement_report_pdf(client_id: str, period: Optional[str] = None):
 
 @router.get("/api/activity")
 def get_activity(client_id: Optional[str] = None, limit: int = Query(50, ge=1, le=500)):
+    require_client(client_id)
     db.ensure_initialized()
     return {"activity": db.list_activity_logs(client_id=client_id, limit=limit)}
 
@@ -611,6 +630,7 @@ class FindingNote(BaseModel):
 
 @router.post("/api/findings/{finding_id}/notes")
 def save_finding_note(finding_id: str, body: FindingNote):
+    require_client(body.client_id)
     db.ensure_initialized()
     if not body.note.strip():
         raise HTTPException(422, "Enter a note.")

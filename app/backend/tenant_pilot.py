@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import compile_path
@@ -24,6 +24,7 @@ from app.ai.gst_reference import answer as gst_answer
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
+from app.security import assignments
 from app.security.scope import firm_scope
 
 # Reuse the identical security implementation shipped in the standalone CSV Desk.
@@ -48,7 +49,6 @@ ADMIN = frozenset(("admin",))
 ROUTES = {
     "GET": {
         ALL: (
-            "/api/dashboard",
             "/api/clients",
             "/api/clients/{client_id}",
             "/api/clients/{client_id}/missing-documents",
@@ -71,11 +71,10 @@ ROUTES = {
             "/api/regulations",
             "/api/regulatory/updates",
         ),
-        ADMIN: ("/api/audit-logs",),
+        ADMIN: ("/api/dashboard", "/api/audit-logs", "/api/security/assignments"),
     },
     "POST": {
         STAFF: (
-            "/api/clients/{client_id}/select",
             "/api/documents/check",
             "/api/documents/upload",
             "/api/reconcile/gst",
@@ -89,6 +88,8 @@ ROUTES = {
         ALL: ("/api/reports/generate",),
         ADMIN: (
             "/api/clients",
+            "/api/clients/{client_id}/select",
+            "/api/security/assignments",
             "/api/clients/{client_id}/archive",
             "/api/clients/{client_id}/restore",
         ),
@@ -128,6 +129,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
         openapi_url=None,
     )
     api.state.security = store
+    assignments.initialize_access(store)
     feed = NoticeFeed()
     init_lock = Lock()
     initialized = set()
@@ -295,10 +297,46 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
             # request parameters as tenant identifiers.
             root = store.database(actor).parent / "backend"
             await run_in_threadpool(store.audit, actor, event, "attempt", rid, target)
-            with firm_scope(root, actor["username"]):
+            allowed_clients = await run_in_threadpool(
+                assignments.assigned, store, actor
+            )
+            with (
+                firm_scope(root, actor["username"]),
+                assignments.restrict(allowed_clients),
+            ):
                 try:
                     await run_in_threadpool(initialize, root)
-                    result = await call_next(request)
+                    if path == "/api/security/assignments":
+                        cid = request.query_params.get("client_id")
+                        if not cid or not await run_in_threadpool(db.get_client, cid):
+                            raise HTTPException(404, "Client unavailable.")
+                        change = None
+                        if method == "POST":
+                            if (
+                                size > 512
+                                or request.headers.get("content-type")
+                                != "application/json"
+                            ):
+                                raise HTTPException(400, "Expected JSON.")
+                            try:
+                                change = await request.json()
+                            except ValueError as exc:
+                                raise HTTPException(400, "Invalid JSON.") from exc
+                            if (
+                                not isinstance(change, dict)
+                                or set(change) != {"username", "grant"}
+                                or not isinstance(change["username"], str)
+                                or not isinstance(change["grant"], bool)
+                            ):
+                                raise HTTPException(400, "Invalid assignment.")
+                        users = await run_in_threadpool(
+                            assignments.manage, store, actor, cid, change
+                        )
+                        result = JSONResponse({"users": users})
+                    else:
+                        result = await call_next(request)
+                except HTTPException as exc:
+                    result = response(exc.status_code, exc.detail)
                 except Exception:  # noqa: BLE001 - fail closed without exposing backend details
                     await run_in_threadpool(
                         store.audit, actor, event, "error", rid, target

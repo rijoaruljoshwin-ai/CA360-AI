@@ -17,6 +17,14 @@ py -3.12 -m venv .venv
 
 Open http://127.0.0.1:43170 in a dedicated browser profile. Keep other local HTTP services off while testing. Loopback cookies can be sent to other ports on the same host. Stop the app with Ctrl+C. The old demo, hosted API and React app do not acquire these controls automatically.
 
+## Assign clients before the first review
+
+Existing and new staff and reviewer accounts start with no GST desk client access after this upgrade. Admins retain access to all clients within their firm. Sign in as admin-a, select the intended client, expand Manage client access and verify the name and ID. Grant access to prep-a and review-a for c1. Sign out. A signed-in staff member can select Refresh to load new assignments.
+
+The assignment applies to the entire client across tax periods. Revoke access removes that client and invalidates the user's sessions on both authenticated desks. A request already running can finish. Disabling an account clears its assignments. Reactivation requires fresh grants. Changes and the administrator's identity are recorded in the firm security log. Prior exports and previously displayed data cannot be recalled.
+
+This control is specific to the authenticated GST desk on port 43170. The separate CSV Desk on 43169 retains its independent firm-wide synthetic records. No assignments are inferred from display names or task assignees. Local operators with filesystem access remain trusted. This change does not secure the legacy demo.
+
 ## Walk through a review
 
 1. Sign in as prep-a, choose the practice client with ID c1 and expand the comparison panel. Use November 2026 and the two files in sample_data named purchase_register_nov2026.csv and gstr2b_export_nov2026.csv.
@@ -27,7 +35,7 @@ Open http://127.0.0.1:43170 in a dedicated browser profile. Keep other local HTT
 
 ## Access and offboarding
 
-Staff can compare and submit. Reviewers can decide. Administrators can do both, manage clients through the API and read security events. All three roles can read all clients in their own firm and export reports. Even an administrator cannot decide their own review. Legacy approvals are read-only in the pilot. Reviews without a verified author require a new submission.
+Staff can compare and submit. Reviewers can decide. Administrators can do both, manage clients through the API and read security events. Staff and reviewers can read and export only assigned clients. Their collection requests require a client ID, except for the filtered client list. The shared dashboard and shared client selection API are administrator-only. Even an administrator cannot decide their own review. Legacy approvals are read-only in the pilot. Reviews without a verified author require a new submission.
 
 The trusted machine operator can run any of the following commands separately. Reset is for active users. Reactivation requires a new password. Each command invalidates every session for the named account across the two authenticated services. A running request can finish. The browser checks active sessions every 30 seconds when visible and idle, and on focus. It also listens for account changes across tabs. A background tab or suspended browser can still retain displayed content. Sign out before leaving the computer.
 
@@ -58,7 +66,7 @@ The endurance test re-creates the application over the same temporary databases.
 
 ## Before accepting private records
 
-Keep the service on loopback. The pilot seeds sample data. Local storage is unencrypted and the operator can edit the audit database. A firm still needs secure hosting, TLS, identity management with MFA, client assignment rules, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
+Keep the service on loopback. The pilot seeds sample data. Local storage is unencrypted and the operator can edit the audit database. A firm still needs secure hosting, TLS, identity management with MFA, independent verification of access policies, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
 
 ## Ask CA360 · Indian tax reference
 

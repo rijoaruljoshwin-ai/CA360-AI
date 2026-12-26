@@ -114,6 +114,9 @@ class Security:
                 raise ValueError("Account not found in this firm.")
             if operation == "disable":
                 db.execute("INSERT OR IGNORE INTO disabled_accounts VALUES(?)", (username,))
+                # The optional GST desk owns this table. Never restore prior grants on rehire.
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_assignments'").fetchone():
+                    db.execute("DELETE FROM desk_assignments WHERE username=?", (username,))
             else:
                 if bool(user["disabled"]) != (operation == "reactivate"):
                     raise ValueError("Use reactivate for disabled accounts and reset-password for active accounts.")

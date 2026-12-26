@@ -34,6 +34,7 @@ def main():
         url = f"http://127.0.0.1:{port}"
         app = create_pilot(Path(tmp), port)
         for firm, user, role in [
+            ("Alpha", "principal", "admin"),
             ("Alpha", "clerk", "staff"),
             ("Alpha", "partner", "reviewer"),
             ("Beta", "manager", "admin"),
@@ -65,7 +66,21 @@ def main():
                     sign_in(page, user, url)
                     return page
 
+                principal = page_for("principal", 1100)
+                principal.locator("#access summary").click()
+                for user in ("clerk", "partner"):
+                    principal.get_by_role(
+                        "button", name="Grant access for " + user
+                    ).click()
+                    expect(
+                        principal.get_by_role(
+                            "button", name="Revoke access for " + user
+                        )
+                    ).to_be_visible()
+                expect(principal.locator("#members")).not_to_contain_text("manager")
                 staff = page_for("clerk", 390)
+                expect(staff.locator("#client option")).to_have_count(1)
+                expect(staff.locator("#access")).to_be_hidden()
                 staff.locator("#import summary").click()
                 staff.locator("[name=period]").fill("2027-04")
                 staff.locator("#refresh").click()
@@ -120,7 +135,11 @@ def main():
                     and "partner" in content
                     and "Evidence checked." in content
                 )
-                app.state.security.manage_account("Alpha", "clerk", "disable")
+                principal.once("dialog", lambda dialog: dialog.accept())
+                principal.get_by_role("button", name="Revoke access for clerk").click()
+                expect(
+                    principal.get_by_role("button", name="Grant access for clerk")
+                ).to_be_visible()
                 staff.locator("#refresh").click()
                 expect(staff.locator("#login")).to_be_visible()
                 expect(staff.locator("#reviews")).to_be_empty()

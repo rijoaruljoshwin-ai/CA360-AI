@@ -46,6 +46,18 @@ class TenantPilotTests(unittest.TestCase):
             c.headers["X-CA360-Session"] = context
             cls.clients[user] = c
 
+        for user in ("alpha-staff", "alpha-reviewer"):
+            cls.grant("c1", user)
+
+    @classmethod
+    def grant(cls, cid, user):
+        result = cls.clients["alpha-admin"].post(
+            "/api/security/assignments",
+            params={"client_id": cid},
+            json={"username": user, "grant": True},
+        )
+        assert result.status_code == 200, result.text
+
     @classmethod
     def tearDownClass(cls):
         for c in cls.clients.values():
@@ -131,6 +143,9 @@ class TenantPilotTests(unittest.TestCase):
             },
         )
         self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(staff.get(f"/api/clients/{cid}").status_code, 404)
+        self.grant(cid, "alpha-staff")
+        self.grant(cid, "alpha-reviewer")
         self.assertEqual(staff.get(f"/api/clients/{cid}").status_code, 200)
         self.assertEqual(beta.get(f"/api/clients/{cid}").status_code, 404)
         self.assertEqual(
@@ -269,7 +284,11 @@ class TenantPilotTests(unittest.TestCase):
         actor = self.store.session(admin.cookies.get(COOKIE))
         root = self.store.database(actor).parent / "backend"
         self.assertTrue(all(p.is_relative_to(root / "uploads") for p in paths))
-        self.assertEqual(len(list((root / "reports").glob("*.csv"))), 1)
+        report_file = root / "reports" / (rep.json()["report_id"] + ".csv")
+        self.assertEqual(report_file.read_bytes(), reviewer.get(url).content)
+        self.assertNotIn(
+            "Private practice client", report_file.read_text(encoding="utf-8")
+        )
         self.assertFalse((self.root / "legacy.db").exists())
 
     def test_independent_decision_and_racing_reviewers(self):
@@ -363,6 +382,232 @@ class TenantPilotTests(unittest.TestCase):
         stored = staff.get("/api/reconcile/" + run.json()["run_id"]).json()
         self.assertEqual(stored["financial_year"], "2027-28")
 
+    def test_assignment_boundaries(self):
+        admin = self.client("alpha-admin")
+        staff = self.client("alpha-staff")
+        reviewer = self.client("alpha-reviewer")
+        cid = "restricted"
+        endpoint = "/api/security/assignments?client_id=" + cid
+        self.assertEqual(
+            admin.post(
+                "/api/clients", json={"id": cid, "name": "Private practice client"}
+            ).status_code,
+            201,
+        )
+        self.assertEqual(staff.get(endpoint).status_code, 403)
+        self.assertEqual(
+            staff.post(
+                endpoint, json={"username": "alpha-staff", "grant": True}
+            ).status_code,
+            403,
+        )
+        for username in ("alpha-admin", "beta-admin", "unknown"):
+            self.assertEqual(
+                admin.post(
+                    endpoint, json={"username": username, "grant": True}
+                ).status_code,
+                404,
+            )
+        self.assertEqual(
+            admin.post(
+                endpoint, json={"username": "alpha-staff", "grant": "false"}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            staff.get("/api/clients", params={"q": "Private practice"}).json()[
+                "clients"
+            ],
+            [],
+        )
+        self.assertEqual(staff.get("/api/dashboard").status_code, 403)
+        for route in (
+            "documents",
+            "reports",
+            "reviews",
+            "tasks",
+            "approvals",
+            "findings",
+            "activity",
+        ):
+            for query in ("", "?client_id=" + cid, "?client_id=c1&client_id=" + cid):
+                response = staff.get("/api/" + route + query)
+                self.assertEqual(response.status_code, 404, (route, query))
+        report = admin.post(
+            "/api/reports/generate",
+            json={"client_id": cid, "format": "CSV", "report_type": "REVIEW_SUMMARY"},
+        ).json()
+        task = admin.post(
+            "/api/tasks", json={"client_id": cid, "title": "Private task"}
+        ).json()["task"]
+        review = admin.post(
+            "/api/reviews",
+            json={
+                "client_id": cid,
+                "draft_content": "Independent review",
+                "proposed_action": "Check",
+            },
+        ).json()["review"]
+        for path in (
+            "/api/clients/" + cid,
+            "/api/clients/" + cid + "/missing-documents",
+            report["download_url"],
+            "/api/reports/" + cid,
+            "/api/reports/" + cid + "/pdf",
+            "/api/tasks/" + task["id"],
+        ):
+            self.assertEqual(staff.get(path).status_code, 404, path)
+        self.assertEqual(
+            staff.patch(
+                "/api/tasks/" + task["id"], json={"title": "Other"}
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            admin.get("/api/tasks/" + task["id"]).json()["task"]["title"],
+            "Private task",
+        )
+        self.assertEqual(
+            reviewer.post(
+                "/api/reviews/" + review["id"] + "/decision",
+                json={"action": "APPROVE_DRAFT"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            staff.post("/api/reports/generate", json={"client_id": cid}).status_code,
+            404,
+        )
+        self.assertEqual(
+            staff.post(
+                "/api/documents/upload",
+                data={"client_id": cid},
+                files={"file": ("test.csv", b"test", "text/csv")},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            staff.post(
+                "/api/tasks", json={"client_id": cid, "title": "Blocked"}
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            len(admin.get("/api/tasks?client_id=" + cid).json()["tasks"]), 1
+        )
+
+    def test_grant_restart_and_revoke(self):
+        admin = self.client("alpha-admin")
+        username = "case-worker"
+        self.store.provision("Alpha firm", username, "staff", PASSWORD)
+        endpoint = "/api/security/assignments?client_id=c1"
+        with TestClient(
+            self.app, base_url=ORIGIN, headers={"Origin": ORIGIN}
+        ) as worker:
+            self.assertEqual(
+                worker.post(
+                    "/api/security/login",
+                    json={"username": username, "password": PASSWORD},
+                ).status_code,
+                200,
+            )
+            worker.headers["X-CA360-Session"] = worker.get(
+                "/api/security/session"
+            ).json()["context"]
+            self.assertEqual(
+                worker.get("/api/clients").json(),
+                {"clients": [], "active_client_id": None},
+            )
+            self.grant("c1", username)
+            self.grant("c1", username)
+            restarted = create_pilot(self.root / "identity")
+            with TestClient(
+                restarted,
+                base_url=ORIGIN,
+                headers={
+                    "Origin": ORIGIN,
+                    "X-CA360-Session": worker.headers["X-CA360-Session"],
+                },
+            ) as second:
+                second.cookies.set(COOKIE, worker.cookies.get(COOKIE))
+                self.assertEqual(
+                    [c["id"] for c in second.get("/api/clients").json()["clients"]],
+                    ["c1"],
+                )
+                self.assertEqual(
+                    admin.post(
+                        endpoint, json={"username": username, "grant": False}
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(second.get("/api/clients/c1").status_code, 401)
+            self.assertEqual(worker.get("/api/security/session").status_code, 401)
+            self.assertEqual(
+                worker.post(
+                    "/api/security/login",
+                    json={"username": username, "password": PASSWORD},
+                ).status_code,
+                200,
+            )
+            worker.headers["X-CA360-Session"] = worker.get(
+                "/api/security/session"
+            ).json()["context"]
+            self.assertEqual(worker.get("/api/clients/c1").status_code, 404)
+        events = admin.get("/api/security/audit").json()["events"]
+        self.assertTrue(
+            any(
+                e["event"] == "assignment.revoke"
+                and e["actor"] == "alpha-admin"
+                and username in e["target"]
+                for e in events
+            )
+        )
+
+    def test_reactivation_requires_fresh_assignment(self):
+        admin = self.client("alpha-admin")
+        username = "returning-worker"
+        self.store.provision("Alpha firm", username, "reviewer", PASSWORD)
+        self.grant("c1", username)
+        self.store.manage_account("Alpha firm", username, "disable")
+        url = "/api/security/assignments?client_id=c1"
+        self.assertEqual(
+            admin.post(url, json={"username": username, "grant": True}).status_code, 404
+        )
+        self.store.manage_account(
+            "Alpha firm", username, "reactivate", PASSWORD + "-new"
+        )
+        users = admin.get(url).json()["users"]
+        self.assertFalse(
+            next(u["assigned"] for u in users if u["username"] == username)
+        )
+
+    def test_parallel_users_same_firm(self):
+        admin = self.client("alpha-admin")
+        staff = self.client("alpha-staff")
+        reviewer = self.client("alpha-reviewer")
+        cid = "clerk-only"
+        self.assertEqual(
+            admin.post(
+                "/api/clients", json={"id": cid, "name": "Clerk only"}
+            ).status_code,
+            201,
+        )
+        self.grant(cid, "alpha-staff")
+
+        def read(index):
+            client = staff if index % 2 else reviewer
+            rows = client.get("/api/clients", params={"q": "Clerk only"}).json()[
+                "clients"
+            ]
+            return [row["id"] for row in rows], client.get(
+                "/api/clients/" + cid
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertEqual(
+                list(pool.map(read, range(24))), [([], 404), ([cid], 200)] * 12
+            )
+
     def test_parallel_scope_and_reset(self):
         # Independent clients with identical identifiers can hold different values.
         a = self.client("alpha-admin")
@@ -396,6 +641,7 @@ class TenantPilotTests(unittest.TestCase):
             ).status_code,
             201,
         )
+        self.grant(cid, "alpha-staff")
         docs = []
         for filename, category in [
             ("purchase_register_nov2026.csv", "PURCHASE_REGISTER"),
@@ -429,6 +675,14 @@ class TenantPilotTests(unittest.TestCase):
         finding = staff.get("/api/reconcile/" + run["run_id"] + "/findings").json()[
             "findings"
         ][0]
+        reviewer = self.client("alpha-reviewer")
+        for path in (
+            "/api/documents/" + docs[0],
+            "/api/reconcile/" + run["run_id"],
+            "/api/reconcile/" + run["run_id"] + "/findings",
+            "/api/findings/" + finding["id"],
+        ):
+            self.assertEqual(reviewer.get(path).status_code, 404, path)
         request = {
             "client_id": cid,
             "period": "2026-11",

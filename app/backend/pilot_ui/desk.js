@@ -22,6 +22,7 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  $("members").replaceChildren();
   $("ask").reset();
   $("guidance").replaceChildren();
   reviews = []; findings = [];
@@ -32,6 +33,7 @@ function clearRows() {
 }
 function lock() {
   generation++;
+  $("access").open = false;
   $("notices").open = false;
   $("notice-filter").value = "";
   $("notice-list").replaceChildren();
@@ -168,7 +170,11 @@ function renderFindings() {
 async function refresh() {
   const id = $("client").value;
   clearRows();
-  if (!id) return "No active clients.";
+  $("access").hidden = session.role !== "admin" || !id;
+  $("import").hidden = session.role === "reviewer" || !id;
+  $("export").hidden = !id;
+  if (!id) return "No active clients assigned. Ask your administrator, then select Refresh.";
+  if (session.role === "admin" && $("access").open) await loadMembers();
   const query = "?client_id=" + encodeURIComponent(id);
   const rows = await api("reviews" + query);
   const results = await api("findings" + query);
@@ -234,7 +240,14 @@ $("logout").onclick = () => run(async () => {
   try { await api("security/logout",{}); signIns?.postMessage("changed"); } finally { lock(); }
   return "Signed out.";
 });
-$("client").onchange = $("refresh").onclick = () => run(refresh);
+$("client").onchange = () => run(refresh);
+$("refresh").onclick = () => run(async () => {
+  const previous = $("client").value;
+  const {clients} = await api("clients");
+  $("client").replaceChildren(...clients.map(c => new Option(c.name,c.id)));
+  if (clients.some(c => c.id === previous)) $("client").value = previous;
+  return refresh();
+});
 $("filter").onchange = renderReviews;
 $("audit").ontoggle = () => { if ($("audit").open && session?.role === "admin") run(audit); };
 window.addEventListener("pagehide",lock);
@@ -329,3 +342,29 @@ function showNotices(refresh) {
 $("notices").ontoggle = () => { if ($("notices").open && session) showNotices(false); };
 $("fetch-notices").onclick = () => showNotices(true);
 $("notice-filter").oninput = filterNotices;
+
+async function loadMembers(change) {
+  const id = $("client").value;
+  const data = await api("security/assignments?client_id=" + encodeURIComponent(id),change);
+  const list = $("members");
+  list.replaceChildren(node("h3",$("client").selectedOptions[0].text + " · " + id));
+  if (!data.users.length) list.append(node("p","No staff or reviewer accounts in this firm."));
+  for (const user of data.users) {
+    const row = node("div",null,"row");
+    const action = node("button",user.assigned ? "Revoke access" : "Grant access",user.assigned ? "secondary" : "");
+    action.setAttribute("aria-label",action.textContent + " for " + user.username);
+    action.onclick = () => {
+      if (id !== $("client").value) return;
+      if (user.assigned && !window.confirm("Revoke " + user.username + "’s access to " + id + " and sign them out?")) return;
+      run(async () => {
+        await loadMembers({username:user.username,grant:!user.assigned});
+        return "Access updated for " + user.username + ".";
+      });
+    };
+    row.append(node("p",user.username + " · " + user.role + (user.assigned ? " · Assigned" : "")),action);
+    list.append(row);
+  }
+}
+$("access").ontoggle = () => {
+  if ($("access").open && session?.role === "admin") run(() => loadMembers());
+};

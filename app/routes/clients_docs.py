@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_max_upload_bytes
 from app.database import db
+from app.security.assignments import require_client, require_record, restricted, visible
 from app.documents.classifier import classify_document
 from app.documents.extractor import ALLOWED_EXTENSIONS, extract_document_data
 from app.documents.validator import validate_document
@@ -120,9 +121,10 @@ def _canonical_doc_status(extracted: Dict[str, Any], validation: Dict[str, Any],
 @router.get("/api/clients")
 def get_clients(q: Optional[str] = None, status: Optional[str] = None, include_archived: bool = False):
     db.ensure_initialized()
+    active = db.get_active_client_id()
     return {
-        "clients": db.list_clients(q=q, status=status, include_archived=include_archived),
-        "active_client_id": db.get_active_client_id(),
+        "clients": [c for c in db.list_clients(q=q, status=status, include_archived=include_archived) if visible(c["id"])],
+        "active_client_id": active if visible(active) else None,
     }
 
 
@@ -152,6 +154,7 @@ def create_client_route(body: ClientCreateRequest):
 @router.get("/clients/{client_id}")
 @router.get("/api/clients/{client_id}")
 def get_client_detail(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     client = db.get_client(client_id)
     if not client:
@@ -163,7 +166,7 @@ def get_client_detail(client_id: str, period: Optional[str] = None):
         "reconciliations": db.list_reconciliation_runs(client_id, period=period),
         "approvals": db.list_approvals(client_id),
         "tasks": db.list_tasks(client_id),
-        "audit_logs": db.list_audit_logs(client_id, limit=20),
+        "audit_logs": [] if restricted() else db.list_audit_logs(client_id, limit=20),
         "missing_documents": db.get_missing_documents_summary(client_id, period=target_period),
     }
 
@@ -225,12 +228,14 @@ def select_active_client(client_id: str):
 @router.get("/documents")
 @router.get("/api/documents")
 def get_documents(client_id: Optional[str] = None, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"documents": db.list_documents(client_id=client_id, period=period)}
 
 
 @router.get("/api/documents/{doc_id}")
 def get_document_detail(doc_id: str):
+    require_record(db.get_document,doc_id)
     db.ensure_initialized()
     doc = db.get_document(doc_id)
     if not doc:
@@ -264,6 +269,7 @@ def delete_document_route(doc_id: str):
 
 @router.get("/api/clients/{client_id}/missing-documents")
 def get_client_missing_documents(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     if not db.get_client(client_id):
         raise HTTPException(status_code=404, detail="Client not found")
@@ -282,6 +288,7 @@ async def upload_and_check_document(
     document_category: Optional[str] = Form(None),
     file: UploadFile = File(...),
 ):
+    require_client(client_id)
     db.ensure_initialized()
     resolved_period = (period or expected_period or "Nov 2026").strip()
     if actor():

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.accounting.reconciliation import reconcile_gst_records, run_demo_reconciliation
 from app.database import db
+from app.security.assignments import require_client, require_record
 from app.security.scope import actor
 from app.routes.tax_period import financial_year
 from app.documents.extractor import TABULAR_EXTENSIONS, extract_document_data
@@ -78,6 +79,9 @@ def _persist_reconciliation_findings(rec: Dict[str, Any], client_id: str, period
 
 @router.post("/api/reconcile/gst")
 def reconcile_by_document_ids(body: ReconcileGstRequest):
+    require_client(body.client_id)
+    require_record(db.get_document,body.purchase_document_id,body.client_id)
+    require_record(db.get_document,body.gstr2b_document_id,body.client_id)
     db.ensure_initialized()
     client = db.get_client(body.client_id)
     if not client:
@@ -135,6 +139,7 @@ def reconcile_by_document_ids(body: ReconcileGstRequest):
 
 @router.get("/api/reconcile/{run_id}")
 def get_reconcile_run(run_id: str):
+    require_record(db.get_reconciliation_run,run_id)
     db.ensure_initialized()
     run = db.get_reconciliation_run(run_id)
     if not run:
@@ -144,6 +149,7 @@ def get_reconcile_run(run_id: str):
 
 @router.get("/api/reconcile/{run_id}/findings")
 def get_reconcile_run_findings(run_id: str):
+    require_record(db.get_reconciliation_run,run_id)
     db.ensure_initialized()
     run = db.get_reconciliation_run(run_id)
     if not run:
@@ -154,6 +160,7 @@ def get_reconcile_run_findings(run_id: str):
 @router.get("/reconciliation/demo")
 @router.get("/api/reconciliation/demo")
 def get_demo_reconciliation(client_id: str = "c1", period: str = "Nov 2026"):
+    require_client(client_id)
     db.ensure_initialized()
     if not db.get_client(client_id):
         raise HTTPException(status_code=404, detail="Client not found")
@@ -169,6 +176,7 @@ async def run_reconciliation(
     purchase_register: Optional[UploadFile] = File(None),
     gstr_2b: Optional[UploadFile] = File(None),
 ):
+    require_client(client_id)
     db.ensure_initialized()
     if not db.get_client(client_id):
         raise HTTPException(status_code=404, detail="Client not found")
@@ -244,6 +252,7 @@ async def run_reconciliation(
 
 @router.post("/api/verify")
 def verify_client_records(body: VerifyRequest):
+    require_client(body.client_id)
     db.ensure_initialized()
     client = db.get_client(body.client_id)
     if not client:
@@ -267,12 +276,14 @@ def verify_client_records(body: VerifyRequest):
 
 @router.get("/api/findings")
 def get_findings(client_id: Optional[str] = None, period: Optional[str] = None, run_id: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"findings": db.list_findings(client_id=client_id, period=period, run_id=run_id)}
 
 
 @router.get("/api/findings/{finding_id}")
 def get_finding_detail(finding_id: str):
+    require_record(db.get_finding,finding_id)
     db.ensure_initialized()
     finding = db.get_finding(finding_id)
     if not finding:
