@@ -21,9 +21,9 @@
 <button id="refresh" class="secondary">Refresh</button>
 </div>
 <details id="reference">
-<summary>Ask CA360 · GST reference</summary>
-<p class="meta">Indian GST Portal guidance. Check current rules for the tax period with a CA. Leave out client details.</p>
-<form id="ask"><label>GST question<input name="question" list="examples" maxlength="300" required autocomplete="off" placeholder="Can I revise a filed GSTR-3B?"></label>
+<summary>Ask CA360 · Indian tax reference</summary>
+<p class="meta">GST Portal and Income Tax Department guidance. Check current rules for the tax period with a CA. Leave out client details.</p>
+<form id="ask"><label>Tax question<input name="question" list="examples" maxlength="300" required autocomplete="off" placeholder="Can I revise a filed GSTR-3B?"></label>
 <datalist id="examples">
 <option value="How do I reconcile GSTR-2B with books?"></option>
 <option value="Can I take ITC twice?"></option>
@@ -31,9 +31,24 @@
 <option value="When do I recompute GSTR-2B after IMS changes?"></option>
 <option value="When can I file GSTR-1A?"></option>
 <option value="Can I revise a filed GSTR-3B?"></option>
+<option value="How do I submit AIS feedback?"></option>
+<option value="Where is AIS activity history?"></option>
+<option value="What is TIS?"></option>
+<option value="Can I edit GSTR-2A?"></option>
+<option value="How to find PMT-09 by date?"></option>
+<option value="What is GSTR-9C?"></option>
 </datalist>
 <button>Find guidance</button></form>
 <div id="guidance" aria-live="polite"></div>
+</details>
+<details id="notices">
+<summary>Income Tax Department · CBDT notices</summary>
+<p class="meta">Selected numbered notifications from the first news page. Dates show portal posting, not legal effect. Confirm details in the original publication.</p>
+<div class="row"><button id="fetch-notices">Refresh from portal</button>
+<a href="https://www.incometax.gov.in/iec/foportal/latest-news" target="_blank" rel="noopener noreferrer">Official news page</a></div>
+<p id="checked" role="status"></p>
+<label>Filter by topic or notification number<input id="notice-filter" type="search" placeholder="Transfer pricing or 153/2026"></label>
+<div id="notice-list"></div>
 </details>
 <details id="import">
 <summary>Compare purchase register with GSTR-2B</summary>

@@ -115,7 +115,19 @@ def main():
                 staff.locator("#refresh").click()
                 expect(staff.locator("#login")).to_be_visible()
                 expect(staff.locator("#reviews")).to_be_empty()
+                reviewer.locator("#notices summary").click()
+                expect(reviewer.locator("#checked")).to_contain_text("Saved")
+                reviewer.locator("#notice-filter").fill("153/2026")
+                expect(reviewer.locator("#notice-list article")).to_have_count(1)
+                expect(reviewer.locator("#notice-list")).to_contain_text(
+                    "Transfer pricing"
+                )
                 reviewer.locator("#reference summary").click()
+                reviewer.locator("#ask input").fill("How do I submit AIS feedback?")
+                reviewer.locator("#ask button").click()
+                expect(reviewer.locator("#guidance a")).to_contain_text(
+                    "Income Tax Department"
+                )
                 reviewer.locator("#ask input").fill("Is GSTR-1A optional?")
                 reviewer.locator("#ask button").click()
                 expect(reviewer.locator("#guidance a")).to_have_attribute(

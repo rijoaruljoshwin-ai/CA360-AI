@@ -1,4 +1,4 @@
-"""Offline Indian GST reference. Train a multinomial Naive Bayes topic model
+"""Offline Indian tax reference. Train a multinomial Naive Bayes topic model
 on original examples only. Answers and citations are reviewed independently.
 """
 
@@ -26,6 +26,7 @@ class Topic:
     examples: tuple[str, ...]
 
 
+AIS = "https://www.incometax.gov.in/iec/foportal/sites/default/files/2022-07/Click%20Here_1.pdf#page=1"
 TOPICS = {
     "books": Topic(
         "Reconcile GSTR-2B with books",
@@ -119,6 +120,96 @@ TOPICS = {
             "Revision of 3B return",
         ),
     ),
+    "ais": Topic(
+        "AIS feedback",
+        "ais|annual information statement",
+        r"feedback|reported|modified|disagree|wrong|correct",
+        "Compare the reported transaction with your records. For an active item, choose its feedback option, provide the relevant explanation and submit. Keep the acknowledgement. Review the reported and modified values separately.",
+        "Income Tax Department · AIS FAQ (2022), Q1 and Q9",
+        AIS,
+        (
+            "How to submit AIS feedback",
+            "Wrong transaction in AIS",
+            "AIS reported and modified value",
+            "Disagree with annual information statement",
+            "Correct wrong AIS information",
+        ),
+    ),
+    "history": Topic(
+        "AIS activity history",
+        "ais",
+        r"history|activity|track",
+        "Open Activity History on the AIS home page. Use the activity ID, date and description to locate a prior action. The activity entry alone does not establish that a correction was accepted.",
+        "Income Tax Department · AIS FAQ (2022), activity history",
+        AIS,
+        (
+            "Track AIS activity",
+            "Where is AIS history",
+            "AIS activity ID",
+            "Check history in AIS",
+            "AIS previous activity",
+        ),
+    ),
+    "tis": Topic(
+        "Taxpayer Information Summary",
+        "tis|taxpayer information summary",
+        r"what|summary|processed|derived|meaning|prefill",
+        "TIS groups information by category. Processed values reflect deduplication rules. Derived values also account for taxpayer feedback and may support prefilling. Check the figures against underlying records.",
+        "Income Tax Department · AIS FAQ (2022), Q7",
+        AIS,
+        (
+            "What is TIS",
+            "TIS processed value",
+            "Derived value in TIS",
+            "Taxpayer information summary meaning",
+            "TIS prefill details",
+        ),
+    ),
+    "inward": Topic(
+        "GSTR-2A inward supplies",
+        "2a",
+        r"edit|read|change|amend|view|what|modify",
+        "GSTR-2A is a read-only view of inward supplies. Use it to inspect entries. A recipient cannot edit a row in that form. Check the source record when something differs.",
+        "GST Portal · View of inward supplies",
+        ROOT + "userguide/returns/View_of_Inward_Supplies_Returns_1.htm",
+        (
+            "Can I edit GSTR2A",
+            "GSTR-2A read only",
+            "What is GSTR 2A",
+            "Modify inward supplies in 2A",
+            "Change entry in 2A",
+        ),
+    ),
+    "pmt": Topic(
+        "Find a filed PMT-09",
+        r"pmt *0?9",
+        r"download|search|view|find|locate|track",
+        "Open Services → Ledgers → Electronic Cash Ledger → View Filed GST PMT-09. Search by ARN or date and select the relevant transfer record.",
+        "GST Portal · PMT-09 FAQ",
+        ROOT + "userguide/ledgers/faq_pmt09.htm",
+        (
+            "Find PMT 09",
+            "View filed PMT09",
+            "Search PMT-09 by ARN",
+            "Download PMT09 record",
+            "Locate PMT 09 by date",
+        ),
+    ),
+    "annual": Topic(
+        "GSTR-9C reconciliation utility",
+        r"(?:gstr *)?9 *c",
+        r"what|utility|offline|excel|purpose|reconciliation",
+        "The portal provides an Excel utility for preparing the GSTR-9C reconciliation statement alongside the GSTR-9 annual return. Confirm the relevant financial year's filing requirements before using it.",
+        "GST Portal · GSTR-9C offline utility FAQ",
+        ROOT + "downloads/gstr9cofflineutilitynew.pdf#page=15",
+        (
+            "What is GSTR9C",
+            "GSTR-9C offline utility",
+            "Purpose of GSTR 9C",
+            "9C Excel reconciliation",
+            "GSTR9C reconciliation statement",
+        ),
+    ),
 }
 
 
@@ -131,7 +222,25 @@ def features(text):
     return [
         word
         for word in normalize(text).split()
-        if word not in ["a", "is", "the", "how", "can", "i", "we", "in", "on", "to", "it", "for", "do", "of", "what", "with"]
+        if word
+        not in [
+            "a",
+            "is",
+            "the",
+            "how",
+            "can",
+            "i",
+            "we",
+            "in",
+            "on",
+            "to",
+            "it",
+            "for",
+            "do",
+            "of",
+            "what",
+            "with",
+        ]
     ]
 
 
@@ -158,7 +267,7 @@ def answer(question):
     q = normalize(question)
     fallback = {
         "topic": None,
-        "answer": "No reviewed answer for this question. Try one GST topic at a time or refer the matter to a CA.",
+        "answer": "No reviewed answer for this question. Try one tax topic at a time or refer the matter to a CA.",
         "sources": [],
     }
     if re.search(

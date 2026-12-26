@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.routing import compile_path
 
 from app.ai.gst_reference import answer as gst_answer
+from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
 from app.security.scope import firm_scope
@@ -127,6 +128,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
         openapi_url=None,
     )
     api.state.security = store
+    feed = NoticeFeed()
     init_lock = Lock()
     initialized = set()
     origin = f"http://{HOST}:{port}"
@@ -223,7 +225,22 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
                 request.headers.get("x-ca360-session", "").encode(), context.encode()
             ):
                 return response(409, "Session changed. Sign in again.")
-            if path == "/api/reference/gst" and method == "POST":
+            if path == "/api/reference/notices" and method in ("GET", "POST"):
+                if method == "POST" and (size > 32 or await request.json() != {}):
+                    return response(400, "Refresh accepts no parameters.")
+                result = await run_in_threadpool(feed.read, method == "POST")
+                await run_in_threadpool(
+                    store.audit,
+                    actor,
+                    "reference.notices",
+                    result["mode"],
+                    secrets.token_hex(12),
+                )
+                return JSONResponse(result, headers={"Cache-Control": "no-store"})
+            if (
+                path in ("/api/reference/gst", "/api/reference/tax")
+                and method == "POST"
+            ):
                 if (
                     size > 2048
                     or request.headers.get("content-type") != "application/json"

@@ -30,6 +30,11 @@ function clearRows() {
 }
 function lock() {
   generation++;
+  $("notices").open = false;
+  $("notice-filter").value = "";
+  $("notice-list").replaceChildren();
+  $("checked").textContent = "";
+  noticeRows = [];
   session = null;
   clearRows();
   $("desk").hidden = true;
@@ -276,7 +281,7 @@ $("ask").onsubmit = event => {
     const panel = $("guidance");
     panel.replaceChildren();
     const question = new FormData($("ask")).get("question");
-    const result = await api("reference/gst",{question});
+    const result = await api("reference/tax",{question});
     if (question !== $("ask").elements.question.value) return "Search again for the edited question.";
     if (result.title) panel.append(node("h3",result.title));
     panel.append(node("p",result.answer));
@@ -291,3 +296,31 @@ $("ask").onsubmit = event => {
   });
 };
 $("ask").oninput = () => $("guidance").replaceChildren();
+
+let noticeRows = [];
+function filterNotices() {
+  const query = $("notice-filter").value.trim().toLowerCase();
+  const list = $("notice-list");
+  list.replaceChildren();
+  for (const item of noticeRows) {
+    if (![item.ref,item.label,item.posted].join(" ").toLowerCase().includes(query)) continue;
+    const card = node("article");
+    card.append(node("h3",item.label),node("p","Notification " + item.ref + " · Posted " + item.posted,"meta"));
+    list.append(card);
+  }
+  if (!list.childElementCount) list.append(node("p","No matching notices in this list."));
+}
+function showNotices(refresh) {
+  return run(async () => {
+    const result = await api("reference/notices",refresh ? {} : undefined);
+    noticeRows = result.rows;
+    const label = {saved:"Saved list",refreshed:"Portal refreshed",unavailable:"Refresh unavailable · Saved list"}[result.mode];
+    const stamp = result.checked.length === 10 ? result.checked : new Date(result.checked).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}) + " IST";
+    $("checked").textContent = label + " · Checked " + stamp + " · Checks limited to once every five minutes.";
+    filterNotices();
+    return label;
+  });
+}
+$("notices").ontoggle = () => { if ($("notices").open && session) showNotices(false); };
+$("fetch-notices").onclick = () => showNotices(true);
+$("notice-filter").oninput = filterNotices;
