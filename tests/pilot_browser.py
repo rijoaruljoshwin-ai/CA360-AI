@@ -235,6 +235,73 @@ def exercise_bank(staff, reviewer, other):
     expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
 
 
+def exercise_balance_checks(staff, reviewer):
+    sample = SAMPLES / "synthetic_bank_balances_nov2026.csv"
+    results = staff.locator("#bank-results")
+    results.get_by_role("button", name="Close reconciliation").click()
+    with staff.expect_download() as template:
+        staff.locator("#bank-balance-template").click()
+    assert template.value.path().read_bytes() == sample.read_bytes()
+    staff.locator("#bank-balance-sample").click()
+    table = results.get_by_role("table", name="Balance comparison")
+    expect(table.get_by_role("row", name="Opening", exact=False)).to_contain_text("−₹200.00")
+    expect(table.locator("tbody tr").last).to_contain_text("₹14.60")
+    expect(results).to_contain_text("−₹285.40")
+    expect(results).to_contain_text("All running balances agree")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    results.locator("[name=bank_status]").select_option("matched")
+    results.locator(".bank-case summary").click()
+    expect(results).to_contain_text("Running balance −₹1,800.00")
+
+    def alter(old, new):
+        staff.locator("#bank-file").set_input_files({
+            "name": "synthetic.csv", "mimeType": "text/csv",
+            "buffer": sample.read_bytes().replace(old, new, 1),
+        })
+        expect(results).to_be_empty()
+        staff.get_by_role("button", name="Preview bank reconciliation").click()
+
+    alter(b"8200.00", b"8200.01")
+    expect(staff.locator("#status")).to_contain_text("Running balance does not agree on CSV row 3")
+    expect(results).to_be_empty()
+    alter(b"13600.00", b"13600.01")
+    expect(results).to_contain_text("Approval blocked")
+    expect(results).to_contain_text("differs by ₹0.01")
+    staff.locator("#bank-file").set_input_files(sample)
+    staff.get_by_role("button", name="Preview bank reconciliation").click()
+    expect(table).to_contain_text("₹14.60")
+    results.get_by_role("button", name="Submit bank reconciliation").click()
+    expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
+    reviewer.locator("#refresh").click()
+    expect(reviewer.locator("#refresh")).to_be_enabled()
+    reviewer.locator("#filter").select_option("open")
+    card = reviewer.locator("#reviews article").filter(has_text="Engine v2")
+    card.get_by_role("button", name="Inspect reconciliation").click()
+    panel = reviewer.locator("#bank-results")
+    expect(panel).to_contain_text("₹14.60")
+    panel.get_by_role("button", name="Close reconciliation").click()
+    card.locator("select").select_option("APPROVE_DRAFT")
+    card.locator("textarea").fill("Reviewed the ₹14.60 closing gap and open exceptions.")
+    card.get_by_role("button", name="Record decision").click()
+    expect(card).to_have_count(0)
+    reviewer.locator("#filter").select_option("closed")
+    with reviewer.expect_download() as download:
+        card.get_by_role("button", name="Download bank report").click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        entries = list(csv.DictReader(stream))
+    assert len(entries) == 10
+    assert entries[0]["closing_difference_inr_once"] == "14.60"
+    assert sum(bool(r["running_balance_inr"]) for r in entries) == 7
+
+    staff.locator("#refresh").click()
+    expect(staff.locator("#refresh")).to_be_enabled()
+    staff.locator("#filter").select_option("closed")
+    staff.locator("#reviews article").filter(has_text="Engine v2").get_by_role("button", name="Inspect reconciliation").click()
+    expect(table).to_contain_text("₹14.60")
+    staff.get_by_role("button", name="Inspect Day Book").click()
+    expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -362,6 +429,7 @@ def main():
                 )
                 exercise_daybook(staff, reviewer, other)
                 exercise_bank(staff, reviewer, other)
+                exercise_balance_checks(staff, reviewer)
                 exercise_financial(staff, reviewer)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
@@ -432,7 +500,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

@@ -86,6 +86,7 @@ const bankDesk = (() => {
           const line = node("div",null,"bank-line");
           line.append(node("b",row.id || "No number"),node("b",financialAmount(row.amount)),
             node("span",row.date + " · " + ref,"meta"));
+          if (row.running_balance != null) line.append(node("span","Running balance " + financialAmount(row.running_balance),"meta"));
           return line;
         };
         if (rows.length > 20) financialPages(evidence,rows,render,"");
@@ -95,12 +96,52 @@ const bankDesk = (() => {
     };
     return entry;
   }
-  function show(data,source) {
-    const heading = node("h3",data.ledger + " · " + data.period);
-    heading.tabIndex = -1;
-    results.replaceChildren(heading);
-    results.append(node("p",data.client_name + " · " + (source ? "Preview" : words(data.status)) +
-      " · " + data.bank_rows + " statement rows · " + data.book_rows + " vouchers","meta"));
+  function showBalances(data) {
+    const b = data.balances;
+    const section = node("section",null,"bank-balances");
+    section.setAttribute("aria-label","Balance comparison");
+    const table = node("table");
+    table.append(node("caption","Balance comparison"));
+    const thead = table.createTHead().insertRow();
+    for (const title of ["Period","Bank","Books","Bank less books"]) {
+      const col = node("th",title);
+      col.scope = "col";
+      thead.append(col);
+    }
+    const body = table.createTBody();
+    for (const [label,bankValue,booksValue,gap] of [
+      ["Opening",b.bank_opening,b.books_opening,b.opening_difference],
+      ["Movement",data.bank_net,data.unvalued ? null : data.books_net,data.difference],
+      ["Closing",b.bank_closing,b.books_closing,b.closing_difference]
+    ]) {
+      const row = body.insertRow();
+      const head = node("th",label);
+      head.scope = "row";
+      row.append(head);
+      for (const amount of [bankValue,booksValue,gap]) row.append(node("td",financialAmount(amount)));
+      if (gap !== "0.00") row.lastElementChild.className = "balance-gap";
+    }
+    section.append(table);
+    if (b.status === "incomplete") {
+      section.append(node("p","Approval blocked. Some book postings have no reliable value. Check the vouchers before relying on the supplied closing balances.","financial-warning"));
+    } else if (b.status === "books_mismatch") {
+      section.append(node("p","Approval blocked. Book opening plus Day Book movement gives " +
+        financialAmount(b.books_expected_closing) + ". The supplied book closing differs by " +
+        financialAmount(b.books_control_difference) + ". Request evidence or submit a corrected comparison.","financial-warning"));
+    } else {
+      section.append(node("p","All running balances agree. The book opening plus Day Book movement agrees with the supplied book closing.","balance-ok"));
+    }
+    if (b.positive_case_total !== null) {
+      section.append(node("p","Positive case differences total " + financialAmount(b.positive_case_total) +
+        " and negative differences total " + financialAmount(b.negative_case_total) + ".","meta"));
+    }
+    if (b.opening_difference !== "0.00") section.append(node("p","Check the opening difference against the previous month’s reconciliation.","financial-warning"));
+    if (b.closing_difference !== "0.00") section.append(node("p","The supplied closing balances differ by " +
+      financialAmount(b.closing_difference) + " (bank less books).","financial-warning"));
+    section.append(node("p","Verify the four supplied balances on CSV row 2 against the original records. Arithmetic checks cannot establish completeness.","meta"));
+    results.append(section);
+  }
+  function showMovements(data) {
     const totals = node("div",null,"bank-totals");
     for (const [title,value] of [["Bank movement",data.bank_net],
         [data.unvalued ? "Known book entries" : "Book movement",data.books_net],["Bank less books",data.difference]]) {
@@ -108,14 +149,23 @@ const bankDesk = (() => {
       cell.append(node("span",title),node("strong",financialAmount(value)));
       totals.append(cell);
     }
-    results.append(totals);
+    if (data.exceptions) totals.lastElementChild.classList.add("check");
+    results.append(totals,node("p","Movements only. Use the balance template to check opening and closing balances.","meta"));
+  }
+  function show(data,source) {
+    const heading = node("h3",data.ledger + " · " + data.period);
+    heading.tabIndex = -1;
+    results.replaceChildren(heading);
+    results.append(node("p",data.client_name + " · " + (source ? "Preview" : words(data.status)) +
+      " · " + data.bank_rows + " statement rows · " + data.book_rows + " vouchers","meta"));
+    if (data.balances) showBalances(data);
+    else showMovements(data);
     if (data.exceptions) {
-      totals.lastElementChild.classList.add("check");
+      const zero = data.balances ? data.balances.closing_difference === "0.00" : data.difference === "0.00";
       results.append(node("p",data.exceptions + (data.exceptions === 1 ? " exception needs" : " exceptions need") +
-          (data.difference === "0.00" ? " review despite a zero net difference." : " review."),"financial-warning"));
+        (zero ? " review despite a zero net difference." : " review."),"financial-warning"));
     }
-    results.append(node("p","Incoming amounts are positive. Statement totals include possible duplicates. " +
-      "These movements exclude opening balances.","meta"));
+    results.append(node("p","Incoming amounts are positive. Statement totals include possible duplicates.","meta"));
     if (data.unvalued) results.append(node("p","Check " + data.unvalued +
       " unvalued voucher(s) before comparing totals.","financial-warning"));
     if (!data.has_company_header) results.append(node("p","No company header in the Day Book. Check both sources against the selected client.","financial-warning"));
@@ -188,15 +238,15 @@ const bankDesk = (() => {
     heading.focus({preventScroll:true});
     heading.scrollIntoView({block:"start"});
   }
-  async function preview(sample) {
+  async function preview(samplePath) {
     discard();
     const current = revision;
     const client_id = $("client").value, daybook_id = book.value;
     if (!daybook_id) throw new Error("Choose a saved Day Book first.");
-    if (sample) file.value = "";
-    const raw = sample ? await api("bank/sample",undefined,true) : file.files[0];
+    if (samplePath) file.value = "";
+    const raw = samplePath ? await api(samplePath,undefined,true) : file.files[0];
     if (revision !== current) return "Selection changed.";
-    if (!raw || !raw.size || raw.size > 2 * 1024 * 1024 || (!sample && !raw.name.toLowerCase().endsWith(".csv")))
+    if (!raw || !raw.size || raw.size > 2 * 1024 * 1024 || (!samplePath && !raw.name.toLowerCase().endsWith(".csv")))
       throw new Error("Select a non-empty CSV up to 2 MiB.");
     const result = await api("bank/preview?" + new URLSearchParams({client_id,daybook_id}),raw,false,null,"text/csv");
     if (revision !== current || client_id !== $("client").value || daybook_id !== book.value) return "Selection changed.";
@@ -204,11 +254,16 @@ const bankDesk = (() => {
     return "Bank preview ready. Nothing saved.";
   }
   form.oninput = discard;
-  form.onsubmit = event => { event.preventDefault(); run(() => preview(false)); };
-  $("bank-sample").onclick = () => run(() => preview(true));
-  $("bank-template").onclick = () => run(async () => {
-    saveDownload(await api("bank/sample",undefined,true),"synthetic_bank_nov2026.csv");
-    return "Bank template ready.";
-  });
+  form.onsubmit = event => { event.preventDefault(); run(() => preview()); };
+  for (const [prefix,path,filename] of [
+    ["bank","bank/sample","synthetic_bank_nov2026.csv"],
+    ["bank-balance","bank/sample?balances=true","synthetic_bank_balances_nov2026.csv"]
+  ]) {
+    $(prefix + "-sample").onclick = () => run(() => preview(path));
+    $(prefix + "-template").onclick = () => run(async () => {
+      saveDownload(await api(path,undefined,true),filename);
+      return "Bank template ready.";
+    });
+  }
   return {reset,populate,addReview};
 })();

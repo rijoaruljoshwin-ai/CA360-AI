@@ -68,3 +68,12 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .bank-line b:nth-child(2){text-align:right;font-variant-numeric:tabular-nums}
 .bank-line span{grid-column:1/-1}
 @media(max-width:600px){.bank-totals{grid-template-columns:1fr}.bank-totals>div{display:flex;align-items:center;justify-content:space-between;gap:8px}.bank-totals strong{font-size:17px;text-align:right}.bank-case summary span:last-child{display:block}}
+.bank-balances table{width:100%;table-layout:fixed;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+.bank-balances caption{text-align:left;font-size:18px;font-weight:700;margin:6px 0 10px}
+.bank-balances th,.bank-balances td{padding:10px 8px;border-bottom:1px solid #d6e0e8}
+.bank-balances th:first-child{text-align:left;width:20%}
+.bank-balances thead,.bank-balances tbody tr:last-child{background:#eef4f8;font-weight:700}
+.bank-balances .balance-gap{background:#fff1d5;color:#794700}
+.bank-balances .balance-ok{font-size:14px;color:#075d54}
+.bank-balances p{margin:10px 0}
+@media(max-width:600px){.bank-balances table{font-size:13px}.bank-balances th,.bank-balances td{padding:8px 2px}.bank-balances th:first-child{width:23%}}

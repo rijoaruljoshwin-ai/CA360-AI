@@ -9,6 +9,7 @@ from datetime import date
 from app.accounting.financial_intelligence import money, paise, valid_date
 
 VERSION = 1
+BALANCE_VERSION = 2
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 10_000
 MAX_REFS = 8
@@ -22,6 +23,8 @@ HEADER = [
     "credit",
     "voucher_refs",
 ]
+CONTROL_FIELDS = ["bank_opening", "bank_closing", "books_opening", "books_closing"]
+BALANCE_HEADER = [*HEADER, "running_balance", *CONTROL_FIELDS]
 CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}")
 CLOSED = {"matched", "split"}
 
@@ -30,29 +33,91 @@ class StatementError(ValueError):
     """Fixed user-facing diagnostics. Do not echo input fields."""
 
 
+def _balance(field, row):
+    magnitude = paise(field.removeprefix("-"))
+    if magnitude is None:
+        raise StatementError(
+            f"Enter all required balances as signed INR decimals on CSV row {row}."
+        )
+    return -magnitude if field.startswith("-") else magnitude
+
+
+def _verify_statement(rows, controls):
+    # Preserve source row numbers and original file order for evidence.
+    reverse = rows[0]["date"] > rows[-1]["date"]
+    chronological = reversed(rows) if reverse else rows
+    previous_date = ""
+    running = controls["bank_opening"]
+    for row in chronological:
+        if row["date"] < previous_date:
+            raise StatementError(
+                "Sort the complete statement in posting order or reverse posting order."
+            )
+        previous_date = row["date"]
+        running += row["amount"]
+        if row["running_balance"] != running:
+            raise StatementError(
+                f"Running balance does not agree on CSV row {row['row']}. Check opening balance, order and missing or repeated entries."
+            )
+        row["running_balance"] = money(running)
+    if running != controls["bank_closing"]:
+        raise StatementError(
+            "The last running balance does not agree with the supplied bank closing balance."
+        )
+
+
+def _balance_report(controls, book_total, cases):
+    # The source balances are declarations, not independent proof of completeness.
+    opening = controls["bank_opening"] - controls["books_opening"]
+    closing = controls["bank_closing"] - controls["books_closing"]
+    positive = negative = expected = residual = None
+    status = "incomplete"
+    if book_total is not None:
+        expected = controls["books_opening"] + book_total
+        residual = controls["books_closing"] - expected
+        positive = sum(max(c["difference"], 0) for c in cases)
+        negative = sum(min(c["difference"], 0) for c in cases)
+        if opening + positive + negative - residual != closing:
+            raise StatementError(
+                "Source amounts and case totals do not agree. Check the comparison."
+            )
+        status = "books_mismatch" if residual else "consistent"
+    return {
+        **{field: money(value) for field, value in controls.items()},
+        "opening_difference": money(opening),
+        "positive_case_total": money(positive),
+        "negative_case_total": money(negative),
+        "books_expected_closing": money(expected),
+        "books_control_difference": money(residual),
+        "closing_difference": money(closing),
+        "status": status,
+    }
+
+
 def _statement(raw, period):
     if not raw or len(raw) > MAX_BYTES:
         raise StatementError("Choose a non-empty CSV up to 2 MiB.")
     records = []
     ledger = None
+    controls = None
     try:
         reader = csv.reader(
             io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True
         )
-        if next(reader, None) != HEADER:
+        header = next(reader, None)
+        if header not in (HEADER, BALANCE_HEADER):
             raise StatementError("Use the bank template and its exact column order.")
         for n, values in enumerate(reader, 2):
             if n > MAX_ROWS + 1:
                 raise StatementError("Limit the statement to 10,000 rows.")
             if (
-                len(values) != len(HEADER)
+                len(values) != len(header)
                 or reader.line_num != n
                 or any(len(v) > 640 or not v.isprintable() for v in values)
             ):
                 raise StatementError(f"Check the fields on CSV row {n}.")
-            tid, day, account, currency, debit, credit, refs = (
-                v.strip() for v in values
-            )
+            fields = [v.strip() for v in values]
+            tid, day, account, currency, debit, credit, refs = fields[: len(HEADER)]
             if not account or len(account) > 256 or (ledger and account != ledger):
                 raise StatementError(
                     f"Use one exact Tally bank ledger name throughout the file. Check row {n}."
@@ -90,11 +155,25 @@ def _statement(raw, period):
                     "keys": tuple(sorted(keys)),
                 }
             )
+            if header == BALANCE_HEADER:
+                running, *declared = fields[len(HEADER) :]
+                if n == 2:
+                    controls = {
+                        k: _balance(v, n)
+                        for k, v in zip(CONTROL_FIELDS, declared, strict=True)
+                    }
+                elif any(declared):
+                    raise StatementError(
+                        f"Put the four opening and closing balances on CSV row 2 only. Check row {n}."
+                    )
+                records[-1]["running_balance"] = _balance(running, n)
     except (UnicodeError, csv.Error) as exc:
         raise StatementError("The statement must be well-formed UTF-8 CSV.") from exc
     if not records:
         raise StatementError("The statement has no transactions.")
-    return ledger, records
+    if controls is not None:
+        _verify_statement(records, controls)
+    return ledger, records, controls
 
 
 def _postings(daybook, ledger):
@@ -149,7 +228,7 @@ def _case(status, reason, bank, books):
         "books": [_display(b) for b in books],
         "difference": None
         if any(b["amount"] is None for b in books)
-        else money(bank_total - book_total),
+        else bank_total - book_total,
     }
 
 
@@ -191,7 +270,7 @@ def _classify(bank, books):
 
 def reconcile(raw: bytes, daybook: dict):
     """Use a server-verified Day Book. No fuzzy allocation or subset searches."""
-    ledger, bank = _statement(raw, daybook["period"])
+    ledger, bank, controls = _statement(raw, daybook["period"])
     books = _postings(daybook, ledger)
     cases = []
     ids = Counter(r["id"].casefold() for r in bank)
@@ -313,8 +392,17 @@ def reconcile(raw: bytes, daybook: dict):
     available = [p for p in books if p["amount"] is not None]
     book_total = sum(p["amount"] for p in available)
     summary = Counter(c["status"] for c in cases)
+    report = {}
+    if controls is not None:
+        report["balances"] = _balance_report(
+            controls, book_total if len(available) == len(books) else None, cases
+        )
+    for case in cases:
+        case["difference"] = money(case["difference"])
+    # Keep v1 evidence byte-for-byte compatible with previously saved comparisons.
     return {
-        "version": VERSION,
+        **report,
+        "version": BALANCE_VERSION if controls is not None else VERSION,
         "period": daybook["period"],
         "ledger": ledger,
         "cases": cases,

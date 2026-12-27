@@ -4,8 +4,9 @@ import csv
 import hashlib
 import io
 import os
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,7 @@ from app.backend.tenant_pilot import create_pilot
 from app.database import db
 from app.security.file_vault import MAGIC
 from tests.test_bank import CSV, XML
+from tests.test_bank_balances import BALANCES
 from tests.test_tally_pilot import PASSWORD, client, save
 
 
@@ -310,3 +312,146 @@ def test_report_does_not_show_incomplete_ledger_as_reconciled(pilot):
     assert [r["signed_amount_inr"] for r in unknown if r["source"] == "bank"] == [
         "-2000.00"
     ]
+
+
+def test_balance_controls_are_bound_to_review_and_export(pilot):
+    users, root, key = pilot
+    c, reviewer = users["worker"], users["reviewer"]
+    sample = c.get("/api/bank/sample?balances=true")
+    assert sample.content == BALANCES
+    assert (
+        "synthetic_bank_balances_nov2026.csv" in sample.headers["content-disposition"]
+    )
+    assert users["guest"].get("/api/bank/sample?balances=true").status_code == 401
+    book = save(c, XML.replace(b"P-101", b"BAL-01"))
+    before = c.get("/api/documents?client_id=c1").json()
+    assert post(c, book, BALANCES.replace(b"8200.00", b"8200.01")).status_code == 400
+    token = post(c, book, BALANCES).json()["preview_id"]
+    for alternative in [CSV, BALANCES.replace(b"13600.00", b"13600.01")]:
+        assert post(c, book, alternative, token, "submit").status_code == 409
+    assert c.get("/api/documents?client_id=c1").json() == before
+    assert decision(reviewer, book).status_code == 200
+    run = submit(c, book, BALANCES)
+    assert submit(c, book, BALANCES)["reused"]
+    assert not submit(c, book, CSV)["reused"]
+    for report in [False, True]:
+        assert read(users["other"], run, report).status_code == 404
+        assert read(users["owner"], run, report, "c2").status_code == 404
+    assert decision(c, run).status_code == 403
+    assert read(c, run, True).status_code == 409
+    assert decision(reviewer, run).status_code == 200
+    evidence = read(reviewer, run).json()
+    assert evidence["version"] == evidence["engine_version"] == 2
+    assert evidence["balances"]["closing_difference"] == "14.60"
+    export = read(c, run, True)
+    assert export.status_code == 200
+    entries = list(csv.DictReader(io.StringIO(export.content.decode("utf-8-sig"))))
+    assert len(entries) == 10 and all(None not in row for row in entries)
+    assert all(
+        row["balance_check"] == "consistent" and row["engine_version"] == "2"
+        for row in entries
+    )
+    assert entries[0]["evidence_sha256"] == evidence["fingerprint"]
+    assert entries[0]["running_balance_inr"] == "-1800.00"
+    for k, v in evidence["balances"].items():
+        if k != "status":
+            assert [
+                row[k + "_inr_once"] for row in entries if row[k + "_inr_once"]
+            ] == [v]
+    assert sum(bool(row["running_balance_inr"]) for row in entries) == 7
+    assert all(
+        row["source"] == "bank" or not row["running_balance_inr"] for row in entries
+    )
+    with ExitStack() as stack:
+        fresh = client(stack, create_pilot(root, file_key=key), "reviewer")
+        assert read(fresh, run, True).content == export.content
+    bank_file = Path(doc(c, run["statement_id"])["storage_path"])
+    encrypted = bank_file.read_bytes()
+    assert encrypted.startswith(MAGIC) and b"13739.60" not in encrypted
+    try:
+        bank_file.write_bytes(encrypted[:-4])
+        assert read(c, run, True).status_code == 503
+    finally:
+        bank_file.write_bytes(encrypted)
+
+
+@pytest.mark.parametrize("reason", ["books_mismatch", "incomplete"])
+def test_unproven_book_balance_is_reviewable_but_cannot_be_approved(pilot, reason):
+    users, _, _ = pilot
+    c, reviewer = users["worker"], users["reviewer"]
+    xml = XML.replace(b"P-101", reason.encode())
+    if reason == "incomplete":
+        xml = xml.replace(b"Office cash", b"Practice bank")
+    raw = (
+        BALANCES
+        if reason == "incomplete"
+        else BALANCES.replace(b"13600.00", b"13600.01")
+    )
+    book = save(c, xml)
+    run = submit(c, book, raw)
+    assert decision(reviewer, book).status_code == 200
+    assert read(reviewer, run).json()["balances"]["status"] == reason
+    for user in (reviewer, users["owner"]):
+        response = decision(user, run)
+        assert response.status_code == 409 and "closing balance" in response.text
+    assert read(reviewer, run).json()["status"] == "PENDING_REVIEW"
+    assert decision(reviewer, run, action="REQUEST_MORE_EVIDENCE").status_code == 200
+    assert decision(reviewer, run).status_code == 409
+    assert read(c, run, True).status_code == 409
+    assert decision(reviewer, run, action="REJECT").status_code == 200
+    assert read(reviewer, run).json()["status"] == "REJECTED"
+
+
+def test_all_vouchers_match_but_balance_difference_still_flagged(pilot):
+    users, _, _ = pilot
+    c, reviewer = users["worker"], users["reviewer"]
+    book = save(c, XML.replace(b"P-101", b"BAL-OPEN"))
+    raw = BALANCES.splitlines(keepends=True)[0] + (
+        b"A,2026-11-03,Practice bank,INR,11800,,PV-15,-1800,10000,13400,10200,13600\n"
+        b"B,2026-11-04,Practice bank,INR,,17700,RV-19,15900,,,,\n"
+        b"C,2026-11-05,Practice bank,INR,2500,,C-01,13400,,,,\n"
+    )
+    run = submit(c, book, raw)
+    evidence = read(reviewer, run).json()
+    assert evidence["exceptions"] == 0
+    assert evidence["balances"]["closing_difference"] == "-200.00"
+    queue = reviewer.get("/api/reviews?client_id=c1").json()["reviews"]
+    summary = next(row["evidence"] for row in queue if row["id"] == run["review_id"])
+    assert "Investigate the opening and closing balance differences" in summary
+    first_line = summary.splitlines()[0]
+    assert "13400" not in first_line and "13600" not in first_line
+
+
+def test_version_change_blocks_previously_saved_evidence(pilot):
+    users, root, _ = pilot
+    c, reviewer = users["worker"], users["reviewer"]
+    book = save(c, XML.replace(b"P-101", b"BAL-VERSION"))
+    run = submit(c, book, BALANCES)
+    assert decision(reviewer, book).status_code == 200
+    assert decision(reviewer, run).status_code == 200
+    # Simulate a damaged version field in the disposable firm's workspace.
+    with ExitStack() as stack:
+        for path in root.rglob("workspace.sqlite3"):
+            conn = stack.enter_context(closing(sqlite3.connect(path)))
+            if conn.execute(
+                "SELECT 1 FROM bank_runs WHERE review_id=?", (run["review_id"],)
+            ).fetchone():
+                break
+        else:
+            pytest.fail("Bank review missing")
+
+        def version(v):
+            with conn:
+                conn.execute(
+                    "UPDATE bank_runs SET engine_version=? WHERE review_id=?",
+                    (v, run["review_id"]),
+                )
+
+        try:
+            for v in (1, 999):
+                version(v)
+                assert read(c, run).status_code == 409
+                assert read(reviewer, run, True).status_code == 409
+        finally:
+            version(2)
+        assert read(reviewer, run, True).status_code == 200

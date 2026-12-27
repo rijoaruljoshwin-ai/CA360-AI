@@ -4,7 +4,7 @@ Use invented data on one trusted computer. This pilot supports a staff member pr
 
 ## Start on Windows
 
-Run from the repository root on the `codex/ca360-bank-reconciliation` branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
+Run from the repository root on the `codex/ca360-bank-balances` branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -57,7 +57,7 @@ See Tally's [export guide](https://help.tallysolutions.com/export-data-in-tally/
 
 ## Bank reconciliation with a saved Tally Day Book
 
-Use synthetic records only. This compares monthly INR movements in **one named ledger**. Check the bank, account ownership, selected client, period and coverage of both exports yourself. The pilot cannot confirm that a ledger is a bank account. It does not read live feeds, post entries, instruct payments or reconcile opening and closing balances.
+Use synthetic records only. This compares monthly INR movements in **one named ledger**. Check the bank, account ownership, selected client, period and coverage of both exports yourself. The pilot cannot confirm that a ledger is a bank account. The optional extended template also checks supplied opening, running and closing balances. The pilot does not read live feeds, post entries or instruct payments.
 
 1. As assigned staff or an administrator, save the November Day Book above. Open **Bank reconciliation · Compare statement with Tally** and select that saved import. Choose **Try November bank statement** or upload [the synthetic statement](sample_data/synthetic_bank_nov2026.csv) and choose **Preview bank reconciliation**. A preview creates no document or review.
 2. Check seven bank rows against three vouchers in `Practice bank`. The six cases include a ₹11,800 payment and two deposits totalling ₹17,700 linked to one receipt. The four exceptions are a ₹500 shortfall on `C-01`, a ₹35.40 debit in the statement only and both copies of a ₹125 debit. The statement includes every row, so bank movement is ₹3,614.60 and book movement is ₹3,400.00. The signed difference is ₹214.60. Investigate every exception even if differences cancel out.
@@ -82,7 +82,33 @@ The engine compares integer paise on the named bank posting. Incoming statement 
 
 Matching requires explicit case-insensitive references, compatible directions and exact totals within three calendar days of each linked posting. This is a pilot tolerance within a single month. One-to-many and many-to-one groups may match. A shortfall or excess stays open. Repeated transaction IDs or identical date, signed amount and references flag potential duplicates within the statement. Overlapping many-to-many groups require manual allocation. Without a reference, a same-day amount match is only a candidate. The pilot never removes suspected duplicates or assigns an entry twice.
 
-Run `python -m pytest -q tests/test_bank.py tests/test_bank_pilot.py` and `python -m tests.pilot_browser` to check the matching rules, evidence controls and approval workflow.
+### Check opening, running and closing balances
+
+Select a saved November 2026 Day Book and choose **Try with balances**. Use **Download balance template** for [the extended CSV](sample_data/synthetic_bank_balances_nov2026.csv). The original seven-column format continues to compare movements only. The new format adds five columns in the following order.
+
+| Field | What to enter |
+| --- | --- |
+| `running_balance` | Bank balance immediately after each transaction, on every row |
+| `bank_opening`, `bank_closing` | Statement opening and closing balances for the selected month, on CSV row 2 only |
+| `books_opening`, `books_closing` | Opening and closing balances from the same ledger and month, on CSV row 2 only |
+
+Use plain INR amounts to paise precision. Enter an overdraft with a minus sign, enter a known zero explicitly and leave the last four fields empty on later rows. Use posting order or the complete reverse of posting order, including same-day entries. If all dates are identical, use posting order. Row 2 always means the first physical data row. The uploaded order and original row numbers are retained for evidence.
+
+Each running balance must equal the previous balance plus credits less debits. A broken sequence or a closing balance inconsistent with the last posting rejects the statement before saving. Open a case to see the running balance and source row. The pilot also adds the signed Day Book movement to the supplied book opening. A mismatch of even ₹0.01 with the supplied book closing, or an unvalued posting in this ledger, blocks approval and export for the extended format. A reviewer can request evidence or reject that comparison. Submit corrected sources for a new review.
+
+| November example | Bank | Books | Bank less books |
+| --- | ---: | ---: | ---: |
+| Opening | ₹10,000.00 | ₹10,200.00 | −₹200.00 |
+| Movement | ₹3,614.60 | ₹3,400.00 | ₹214.60 |
+| Closing | ₹13,614.60 | ₹13,600.00 | ₹14.60 |
+
+The four transaction exceptions contribute ₹500.00 in positive differences and −₹285.40 in negative differences. Adding the net movement difference to the opening gap explains the closing gap. Check the opening difference against the prior reconciliation. Transaction exception counts exclude balance gaps. Both can require attention even if the other is zero.
+
+The submitted balances are declarations in the normalized CSV. Check them against separate records and verify account ownership and coverage. A consistent arithmetic check does not prove completeness. Independent approval records a review with any remaining bank-versus-book differences visible. The extended CSV export adds running balances to bank rows and includes the control totals once on the first output row. The original format retains its version, evidence fingerprints and export layout. There is no automatic import of earlier periods.
+
+See [NCERT Accountancy, chapter 5](https://ncert.nic.in/textbook/pdf/keac105.pdf) for the bank reconciliation method and [TallyPrime reconciliation reports](https://help.tallysolutions.com/bank-recon-reports/) for source report context. The template and approval controls are CA360 pilot choices.
+
+Run `python -m pytest -q tests/test_bank.py tests/test_bank_balances.py tests/test_bank_pilot.py` and `python -m tests.pilot_browser` to check the matching rules, evidence controls and approval workflow.
 
 ## Access and offboarding
 

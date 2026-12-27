@@ -11,7 +11,14 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from app.accounting.bank import MAX_BYTES, VERSION, StatementError, reconcile
+from app.accounting.bank import (
+    BALANCE_VERSION,
+    CONTROL_FIELDS,
+    MAX_BYTES,
+    VERSION,
+    StatementError,
+    reconcile,
+)
 from app.database import db
 from app.routes.clients_docs import _store_upload_safely, verified_original
 from app.routes.tally import _client, _parameters, read_linked_document
@@ -99,13 +106,14 @@ async def _input(request):
 
 
 @router.get("/sample")
-def sample():
+def sample(balances: bool = False):
+    selected = (
+        SAMPLE.with_name("synthetic_bank_balances_nov2026.csv") if balances else SAMPLE
+    )
     return Response(
-        SAMPLE.read_bytes(),
+        selected.read_bytes(),
         media_type="text/csv",
-        headers={
-            "Content-Disposition": 'attachment; filename="synthetic_bank_nov2026.csv"'
-        },
+        headers={"Content-Disposition": f'attachment; filename="{selected.name}"'},
     )
 
 
@@ -141,6 +149,22 @@ def _store(conn, doc_id, client_id, period, raw, digest, path):
         },
         conn=conn,
     )
+
+
+def _balance_note(balances):
+    # Review and audit summaries flag gaps without copying balances into the database.
+    if not balances:
+        return " · Movements only. Opening and closing balances were not checked."
+    if balances["status"] != "consistent":
+        return " · Approval blocked. Check the book closing balance and voucher completeness."
+    gaps = [
+        name
+        for name in ("opening", "closing")
+        if balances[name + "_difference"] != "0.00"
+    ]
+    if gaps:
+        return " · Investigate the " + " and ".join(gaps) + " balance differences."
+    return " · Supplied balances agree. Verify source completeness."
 
 
 def _save(request, client_id, daybook_id, raw):
@@ -191,8 +215,9 @@ def _save(request, client_id, daybook_id, raw):
             rid = "rev-" + uuid4().hex
             summary = (
                 f"{report['bank_rows']} bank rows · {report['book_rows']} vouchers · "
-                f"{report['exceptions']} exceptions"
+                f"{report['exceptions']} exceptions in transaction matching"
             )
+            summary += _balance_note(report.get("balances"))
             db.create_review(
                 {
                     "id": rid,
@@ -200,7 +225,7 @@ def _save(request, client_id, daybook_id, raw):
                     "period": period,
                     "category": "Bank reconciliation",
                     "updated_by": actor(),
-                    "evidence": f"{summary}\nStatement {doc_id} · Day Book {daybook_id} · Engine v{VERSION}",
+                    "evidence": f"{summary}\nStatement {doc_id} · Day Book {daybook_id} · Engine v{report['version']}",
                     "proposed_action": "Review bank reconciliation",
                     "draft_content": "Check the bank ledger, statement ownership and open exceptions. Approval records review of these results only.",
                 },
@@ -213,7 +238,7 @@ def _save(request, client_id, daybook_id, raw):
             conn.execute(
                 """INSERT INTO bank_runs(review_id,daybook_id,statement_id,engine_version,fingerprint)
                             VALUES(?,?,?,?,?)""",
-                (rid, daybook_id, doc_id, VERSION, report["fingerprint"]),
+                (rid, daybook_id, doc_id, report["version"], report["fingerprint"]),
             )
             db.add_audit_log(
                 client_id,
@@ -251,7 +276,7 @@ def _read(conn, rid, client_id):
     ).fetchone()
     if not link:
         raise HTTPException(404, "Reconciliation unavailable.")
-    if link["engine_version"] != VERSION:
+    if link["engine_version"] not in (VERSION, BALANCE_VERSION):
         raise HTTPException(409, "This run requires its original matching engine.")
     doc = db.get_document(link["statement_id"], conn=conn)
     if (
@@ -263,11 +288,23 @@ def _read(conn, rid, client_id):
         raise HTTPException(409, "Check the original statement.")
     result = _compute(conn, client_id, link["daybook_id"], verified_original(doc))
     if (
-        result["period"] != link["period"]
+        result["version"] != link["engine_version"]
+        or result["period"] != link["period"]
         or result["fingerprint"] != link["fingerprint"]
     ):
         raise HTTPException(409, "Saved evidence differs from the current calculation.")
     return {**result, **dict(link)}
+
+
+def _require_consistent_book(result):
+    if (
+        result["version"] == BALANCE_VERSION
+        and result["balances"]["status"] != "consistent"
+    ):
+        raise HTTPException(
+            409,
+            "Book closing balance cannot be verified. Request evidence or submit corrected sources.",
+        )
 
 
 def validate_decision(conn, rid, action, comment, edited_draft):
@@ -291,6 +328,7 @@ def validate_decision(conn, rid, action, comment, edited_draft):
             )
         if result["daybook_status"] != "APPROVED":
             raise HTTPException(409, "Obtain independent Day Book approval first.")
+        _require_consistent_book(result)
 
 
 @router.get("/runs/{review_id}")
@@ -305,7 +343,30 @@ def _cell(value):
     return "'" + str(value).replace("\r", " ").replace("\n", " ").replace("\t", " ")
 
 
+BALANCE_TOTALS = [
+    *CONTROL_FIELDS,
+    "opening_difference",
+    "positive_case_total",
+    "negative_case_total",
+    "books_expected_closing",
+    "books_control_difference",
+    "closing_difference",
+]
+
+
 def report_csv(run):
+    # Legacy exports retain the same columns and byte layout.
+    balances = run.get("balances")
+    extra_fields = []
+    extra_totals = ()
+    if balances:
+        extra_fields = [
+            "running_balance_inr",
+            "balance_check",
+            *(key + "_inr_once" for key in BALANCE_TOTALS),
+        ]
+        extra_totals = tuple(balances[key] for key in BALANCE_TOTALS)
+    blank_totals = (None,) * len(extra_totals)
     output = io.StringIO(newline="")
     writer = csv.writer(output, quoting=csv.QUOTE_ALL)
     writer.writerow(
@@ -342,6 +403,7 @@ def report_csv(run):
             "voucher_refs",
             "ledger_lines",
             "signed_amount_inr",
+            *extra_fields,
         ]
     )
     meta = [
@@ -355,7 +417,7 @@ def report_csv(run):
         _cell(run["ledger"]),
         run["statement_id"],
         run["daybook_id"],
-        VERSION,
+        run["version"],
         run["fingerprint"],
         run["statement_sha256"],
         run["daybook_sha256"],
@@ -374,6 +436,11 @@ def report_csv(run):
         delta = case["difference"]
         for source in ("bank", "books"):
             for row in case[source]:
+                extra = (
+                    (row.get("running_balance"), balances["status"], *extra_totals)
+                    if balances
+                    else ()
+                )
                 writer.writerow(
                     [
                         *meta,
@@ -389,8 +456,10 @@ def report_csv(run):
                         _cell(row["refs"]) if row.get("refs") else "",
                         "|".join(map(str, row.get("lines", []))),
                         row["amount"],
+                        *extra,
                     ]
                 )
+                extra_totals = blank_totals
                 delta = None
                 summary = (None, None, None, None)
     return output.getvalue().encode("utf-8-sig")
@@ -405,6 +474,7 @@ def export(request: Request, review_id: str):
             raise HTTPException(
                 409, "Only independently approved comparisons can be exported."
             )
+        _require_consistent_book(run)
         db.add_audit_log(
             cid,
             actor(),
