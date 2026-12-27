@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import is_demo_mode
 from app.database import db
+from app.routes.tally import read_linked_document
 from app.security.assignments import require_client, require_record, restricted
 from app.documents.extractor import extract_document_data
 from app.services.reporting import (
@@ -317,8 +318,11 @@ def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
         reviews = db.list_reviews(client_id=client_id, status=status, conn=conn)
         if actor():
             authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
+            daybooks = dict(conn.execute("SELECT review_id,document_id FROM tally_imports"))
             for review in reviews:
                 review["submitted_by"] = authors.get(review["id"])
+                if review["id"] in daybooks:
+                    review["tally_document_id"] = daybooks[review["id"]]
     return {"reviews": reviews}
 
 
@@ -384,6 +388,11 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
                 raise HTTPException(status_code=409, detail="Submit a new review with verified authorship.")
             if author["username"] == actor():
                 raise HTTPException(status_code=403, detail="A different reviewer must decide this item.")
+            if body.action == "APPROVE_DRAFT":
+                link = conn.execute("""SELECT t.document_id, r.client_id FROM tally_imports t
+                    JOIN reviews r ON t.review_id=r.id WHERE r.id=?""", (review_id,)).fetchone()
+                if link:
+                    read_linked_document(link["document_id"], link["client_id"], conn)
         updated, err = db.apply_review_decision(
             review_id=review_id,
             action=body.action,

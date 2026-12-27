@@ -38,6 +38,23 @@ This control is specific to the authenticated GST desk on port 43170. The [authe
 5. Open Source documents to download a preserved original file. Compare it with the imported source. The seeded demonstration documents have no registered original.
 6. As admin-a, inspect the latest 100 security events. To test separation, provision a different firm. Both firms start with synthetic examples, so use a unique draft to check separation.
 
+## Tally Day Book voucher review
+
+1. Sign in to the authenticated pilot on port 43170 as assigned staff or an administrator. Select a practice client. Open **Tally Day Book · Review vouchers** and select **Try November 2026 sample**. To test file selection, choose November 2026, select [the same synthetic XML](sample_data/synthetic_daybook_nov2026.xml) and choose **Preview vouchers**.
+2. Expect 14 vouchers. Eight contribute to totals, four need review and two are excluded. Search **Needs review** for `J-18` and expand the entry. The debit is ₹600.00 and the credit is ₹599.99. Both copies of payment `PV-16` and a custom purchase type also need review. Switch to **Included** and search for `Components` to inspect the three postings in purchase `P-101`.
+3. Verify the client manually. The sample omits the company name. The pilot rejects a conflicting `SVCURRENTCOMPANY` in `STATICVARIABLES`, multiple named companies or dates outside the chosen month. A matching name alone cannot prove ownership. Preview creates no document or review. **Discard preview** clears the selection.
+4. **Save and submit for review** records one review for the entire file, including rows hidden by the filters. A different assigned reviewer or administrator can open **Inspect Day Book**, check the original and request evidence or record a decision. Approval rechecks the stored file and records a decision only. Resolve exceptions separately. The pilot never posts to Tally, synchronizes a company, creates GST invoices or files a return.
+
+### What the importer checks
+
+Use only synthetic, single-month INR vouchers in well-formed XML (Data Interchange). Version 1 supports selected Tally message and collection layouts. Limits are 5 MiB, 2,000 vouchers, 500 postings per active voucher, 100,000 XML elements and depth 40. DTDs and external entities are blocked. Unsupported XML layouts may be rejected. Compatibility has been checked with synthetic fixtures only. Validate representative synthetic exports from the intended TallyPrime installation before extending the pilot.
+
+The parser uses exact voucher types for Sales, Purchase, Receipt, Payment, Journal, Contra, Credit note and Debit note. It checks signed ledger amounts against posting direction in integer paise. It counts one side of each included balanced voucher once, including supported inventory accounting allocations. Repeated bill and batch amounts do not contribute. Class totals can include tax and cannot determine taxable turnover or ITC. Missing or conflicting data, unbalanced entries and repeated identifiers or type/number pairs within the file require review. Cancelled, optional, deleted and post-dated entries are excluded.
+
+The preview confirmation is tied to the session, client, month, file bytes and parser version. A restart requires a fresh preview. Saving encrypts the original in the firm's file vault and stores counts, attribution and the review link in the local database. Linked originals cannot be deleted through the desk. Repeating identical bytes for the same client and month reuses the review, even after a final decision. Different files can overlap. Never add their totals together without reconciling the underlying vouchers. Saved evidence requires its original parser version.
+
+See Tally's [export guide](https://help.tallysolutions.com/export-data-in-tally/), [sample voucher XML](https://help.tallysolutions.com/sample-xml/) and [posting direction reference](https://help.tallysolutions.com/article/DeveloperReference/faq/8855.html). Run `python -m pytest -q tests/test_tally.py tests/test_tally_pilot.py` and the pilot browser check below.
+
 ## Access and offboarding
 
 Staff can compare and submit. Reviewers can decide. Administrators can do both, manage clients through the API and read security events. Staff and reviewers can read and export only assigned clients. Their collection requests require a client ID, except for the filtered client list. The shared dashboard and shared client selection API are administrator-only. Even an administrator cannot decide their own review. Legacy approvals are read-only in the pilot. Reviews without a verified author require a new submission.

@@ -29,6 +29,90 @@ def sign_in(page, user, url):
     expect(page.locator("#refresh")).to_be_enabled()
 
 
+def exercise_daybook(staff, reviewer, other):
+    staff.locator("#daybook summary").click()
+    panel = staff.locator("#tally-results")
+    # Paging, search reset and ordinary text rendering with no retained file.
+    vouchers = "".join(
+        f'<VOUCHER VCHTYPE="Journal"><DATE>20261101</DATE>'
+        f"<VOUCHERNUMBER>Page-{i:02d}</VOUCHERNUMBER></VOUCHER>"
+        for i in range(1, 22)
+    )
+    staff.locator("#tally-file").set_input_files({
+        "name": "synthetic.xml", "mimeType": "application/xml",
+        "buffer": f"<ENVELOPE><TALLYMESSAGE>{vouchers}</TALLYMESSAGE></ENVELOPE>".encode(),
+    })
+    staff.get_by_role("button", name="Preview vouchers").click()
+    expect(panel.locator(".voucher")).to_have_count(20)
+    panel.get_by_role("button", name="Next vouchers").click()
+    expect(panel.locator(".voucher")).to_have_count(1)
+    expect(panel.locator(".voucher")).to_contain_text("Page-21")
+    expect(panel.get_by_role("status")).to_be_focused()
+    panel.get_by_role("button", name="Previous vouchers").click()
+    expect(panel.locator(".voucher").first).to_contain_text("Page-01")
+    panel.get_by_role("button", name="Next vouchers").click()
+    panel.get_by_role("searchbox").fill("Page-05")
+    expect(panel.locator(".voucher")).to_contain_text("Page-05")
+    panel.get_by_role("button", name="Discard preview").click()
+    expect(panel).to_be_empty()
+    expect(staff.locator("#tally-file")).to_have_value("")
+    staff.locator("#tally-sample").click()
+    expect(panel.locator(".tally-stats .included b")).to_have_text("8")
+    expect(panel.locator("h3")).to_be_in_viewport()
+    assert panel.locator("h3").bounding_box()["y"] >= staff.locator("#status").bounding_box()["height"]
+    expect(panel.locator(".voucher")).to_have_count(4)
+    expect(panel.locator(".voucher-totals")).to_contain_text("₹17,700.00")
+    search = panel.get_by_role("searchbox")
+    search.fill("J-18")
+    expect(panel.locator(".voucher")).to_have_count(1)
+    panel.locator(".voucher summary").click()
+    expect(panel).to_contain_text("Debits and credits differ")
+    expect(panel).to_contain_text("Credit ₹599.99")
+    expect(panel).to_contain_text("Out of balance by ₹0.01")
+    expect(panel).to_contain_text("No company header found")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    staff.locator("#tally-month").fill("2026-12")
+    expect(panel).to_be_empty()
+    staff.locator("#tally-file").set_input_files(SAMPLES / "synthetic_daybook_nov2026.xml")
+    staff.get_by_role("button", name="Preview vouchers").click()
+    expect(staff.locator("#status")).to_contain_text("outside the chosen month")
+    expect(panel).to_be_empty()
+    staff.locator("#tally-month").fill("2026-11")
+    staff.get_by_role("button", name="Preview vouchers").click()
+    expect(panel.locator("#tally-save")).to_be_visible()
+    panel.locator("#tally-save").click()
+    expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
+    expect(panel).to_be_empty()
+    expect(staff.locator("#reviews")).to_contain_text("4 for review")
+    other.locator("#refresh").click()
+    expect(other.locator("#refresh")).to_be_enabled()
+    expect(other.locator("#reviews")).not_to_contain_text("Review Day Book")
+    reviewer.locator("#refresh").click()
+    card = reviewer.locator("#reviews article").filter(has_text="Review Day Book")
+    card.get_by_role("button", name="Inspect Day Book").click()
+    saved = reviewer.locator("#tally-results")
+    expect(saved).to_contain_text("Saved Day Book")
+    expect(reviewer.locator("#tally-form")).to_be_hidden()
+    expect(saved.locator("#tally-save")).to_have_count(0)
+    saved.locator("[name=tally_status]").select_option("included")
+    expect(saved.locator(".voucher")).to_have_count(8)
+    saved.get_by_role("searchbox").fill("Components")
+    saved.locator(".voucher summary").click()
+    expect(saved).to_contain_text("P-101")
+    expect(saved).to_contain_text("Debit ₹11,800.00")
+    saved.get_by_role("button", name="Close evidence").click()
+    expect(saved).to_be_empty()
+    expect(card.get_by_role("button", name="Inspect Day Book")).to_be_focused()
+    card.locator("select").select_option("REQUEST_MORE_EVIDENCE")
+    card.locator("textarea").fill("Check the one-paise difference against the ledger.")
+    card.get_by_role("button", name="Record decision").click()
+    expect(reviewer.locator("#status")).to_contain_text("Decision recorded")
+    staff.locator("#refresh").click()
+    expect(staff.locator("#reviews")).to_contain_text("one-paise difference")
+    staff.get_by_role("button", name="Inspect Day Book").click()
+    expect(panel).to_contain_text("Saved Day Book")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -154,6 +238,7 @@ def main():
                     and "partner" in content
                     and "Evidence checked." in content
                 )
+                exercise_daybook(staff, reviewer, other)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
                 expect(
@@ -163,6 +248,7 @@ def main():
                 expect(staff.locator("#login")).to_be_visible()
                 expect(staff.locator("#reviews")).to_be_empty()
                 expect(staff.locator("#documents")).to_be_empty()
+                expect(staff.locator("#tally-results")).to_be_empty()
                 reviewer.locator("#notices summary").click()
                 expect(reviewer.locator("#checked")).to_contain_text("Saved")
                 reviewer.locator("#notice-filter").fill("153/2026")
@@ -219,7 +305,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

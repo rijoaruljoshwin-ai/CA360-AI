@@ -23,3 +23,25 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .meta{color:#486079;font-size:14px}
 :focus-visible{outline:3px solid #2174cb;outline-offset:3px}
 @media(max-width:600px){small{margin:0;width:100%}article,details{padding:14px}header{gap:8px}}
+#tally-results h3{margin:22px 0 14px}
+#tally-results h3,#tally-results [role=status]{scroll-margin-top:84px}
+.tally-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.tally-stats>div,.voucher-status{border-radius:7px;padding:8px 12px;font-size:14px}
+.tally-stats b{display:block;font-variant-numeric:tabular-nums;font-size:22px}
+.tally-stats .included,.voucher-status.included{background:#e1f4ee;color:#075d54}
+.tally-stats .review,.voucher-status.review{background:#fff1d5;color:#794700}
+.tally-stats .excluded,.voucher-status.excluded{background:#e9eef4;color:#40566e}
+.voucher-totals{margin:18px 0 0;border-collapse:collapse;width:100%;text-align:right;table-layout:fixed}
+.voucher-totals caption{text-align:left;font-weight:600;padding-bottom:8px}
+.voucher-totals td,.voucher-totals th{border-bottom:1px solid #d6e0e8;padding:5px;font-variant-numeric:tabular-nums}
+.voucher-totals th:first-child{text-align:left;width:36%}
+.voucher-totals th:nth-child(2){width:22%}
+.voucher-totals tbody th{font-weight:400}
+.voucher-list .voucher{padding:12px;margin:8px 0}
+.voucher-number{display:inline-block;min-width:18%;margin-right:12px}
+.voucher-status{display:inline-block;margin-left:12px;padding:3px 9px}
+.voucher-lines{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.voucher-lines dd{text-align:right;margin:0;font-variant-numeric:tabular-nums}
+.voucher-reasons{font-weight:600}
+#daybook [hidden]{display:none}
+@media(max-width:500px){.tally-stats>div{padding:6px;font-size:13px}.voucher-status{display:block;width:fit-content;margin:6px 0 0}.voucher-totals{font-size:14px}}

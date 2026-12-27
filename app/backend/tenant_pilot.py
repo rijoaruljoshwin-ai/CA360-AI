@@ -26,6 +26,7 @@ from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
+from app.routes import tally
 from app.security import assignments
 from app.security.scope import firm_scope
 from app.security.file_vault import DEFAULT_KEY, load_key, prepare_installation, scoped_files
@@ -72,13 +73,17 @@ ROUTES = {
             "/api/reports/{client_id}/pdf",
             "/api/reports/{report_id}/download",
             "/api/activity",
+            "/api/tally/documents/{doc_id}",
             "/api/regulations",
             "/api/regulatory/updates",
         ),
+        STAFF: ("/api/tally/sample",),
         ADMIN: ("/api/dashboard", "/api/audit-logs", "/api/security/assignments"),
     },
     "POST": {
         STAFF: (
+            "/api/tally/preview",
+            "/api/tally/import",
             "/api/documents/check",
             "/api/documents/upload",
             "/api/reconcile/gst",
@@ -135,6 +140,8 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
         openapi_url=None,
     )
     api.state.security = store
+    api.state.preview_key = secrets.token_bytes(32)
+    api.include_router(tally.router)
     assignments.initialize_access(store)
     feed = NoticeFeed()
     press = PressFeed()
@@ -151,6 +158,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                     conn.execute("""CREATE TABLE IF NOT EXISTS review_authors(
                         review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
                         username TEXT NOT NULL)""")
+                    tally.initialize(conn)
                 initialized.add(root)
 
     @api.middleware("http")

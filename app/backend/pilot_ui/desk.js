@@ -22,6 +22,9 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  clearDayBook();
+  $("tally-form").reset();
+  $("daybook").open = false;
   $("members").replaceChildren();
   $("ask").reset();
   $("guidance").replaceChildren();
@@ -77,13 +80,17 @@ async function run(work) {
     document.querySelectorAll("button,select").forEach(el => el.disabled = false);
   }
 }
-async function api(path, body, download = false) {
+async function api(path, body, download = false, previewId = null) {
   const current = generation;
   const headers = session ? {"X-CA360-Session":session.context} : {};
   const options = {headers, cache:"no-store"};
   if (body !== undefined) {
     options.method = "POST";
-    if (body instanceof FormData) options.body = body;
+    if (body instanceof Blob) {
+      headers["Content-Type"] = "application/xml";
+      if (previewId) headers["X-CA360-Preview"] = previewId;
+      options.body = body;
+    } else if (body instanceof FormData) options.body = body;
     else {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -119,6 +126,12 @@ function renderReviews() {
     const card = node("article");
     card.append(node("p",r.period + " · " + words(r.status) + " · " + r.id,"meta"),
       node("h3",r.proposed_action),node("p",r.evidence),node("p",r.draft_content));
+    if (r.tally_document_id) {
+      const inspect = node("button","Inspect Day Book","secondary");
+      inspect.id = "inspect-" + r.tally_document_id;
+      inspect.onclick = () => inspectDayBook(r.tally_document_id);
+      card.append(inspect);
+    }
     if (r.reviewer_comment) card.append(node("p","Reviewer comment · " + r.reviewer_comment));
     if (r.updated_by) card.append(node("p","Last updated by " + r.updated_by,"meta"));
     if (!final(r) && session.role !== "staff" && r.submitted_by && r.submitted_by !== session.username) {
@@ -186,6 +199,8 @@ async function refresh() {
   clearRows();
   $("access").hidden = session.role !== "admin" || !id;
   $("import").hidden = session.role === "reviewer" || !id;
+  $("daybook").hidden = !id || session.role === "reviewer";
+  $("tally-form").hidden = session.role === "reviewer";
   $("export").hidden = !id;
   $("source-files").hidden = !id;
   if (!id) return "No active clients assigned. Ask your administrator, then select Refresh.";
@@ -534,3 +549,199 @@ async function loadMembers(change) {
 $("access").ontoggle = () => {
   if ($("access").open && session?.role === "admin") run(() => loadMembers());
 };
+
+let dayBookRevision = 0;
+function clearDayBook() {
+  dayBookRevision++;
+  $("tally-results").replaceChildren();
+}
+function rupees(amount) {
+  if (amount === null) return "Unavailable";
+  const [unit, fraction] = amount.split(".");
+  return "₹" + BigInt(unit).toLocaleString("en-IN") + "." + fraction;
+}
+const statusLabels = {included:"Included", review:"Needs review", excluded:"Excluded"};
+function voucherDetails(row) {
+  const item = node("details",null,"voucher");
+  const top = node("summary");
+  top.append(node("span",row.number || "No number","voucher-number"),
+    node("span",row.category || row.source_type || "Unclassified"),
+    node("span",statusLabels[row.status],"voucher-status " + row.status));
+  item.append(top, node("p","Voucher " + row.position + " · " + row.date +
+    " · Source type " + (row.source_type || "Unavailable"),"meta"));
+  if (row.issues.length) item.append(node("p",row.issues.join(" · "),"voucher-reasons"));
+  if (row.imbalance && row.imbalance !== "0.00") {
+    item.append(node("p","Out of balance by " + rupees(row.imbalance),"voucher-reasons"));
+  }
+  if (row.lines.length) {
+    const lines = node("dl",null,"voucher-lines");
+    for (const line of row.lines) {
+      lines.append(node("dt",line.ledger || "Unnamed ledger"),
+        node("dd",(line.side || "Unknown direction") + " · " + (line.amount || "Missing amount")));
+    }
+    item.append(lines,node("p","Debit " + rupees(row.debit) + " · Credit " + rupees(row.credit)));
+  }
+  return item;
+}
+function showDayBook(data, source) {
+  const panel = $("tally-results");
+  panel.replaceChildren();
+  const preview = Boolean(source);
+  const title = node("h3",(preview ? "Preview" : "Saved Day Book") + " · " + data.client_name + " · " + data.period);
+  title.tabIndex = -1;
+  panel.append(title);
+  if (!preview) panel.append(node("p","Review " + data.review_id + " · Parser v" + data.version,"meta"));
+  panel.append(node("p",data.has_company_header
+    ? "Company header matches the selected client name."
+    : "No company header found. Check the client against the original export.","meta"));
+  const stats = node("div",null,"tally-stats");
+  for (const [status,label] of Object.entries(statusLabels)) {
+    const n = node("div",null,status);
+    n.append(node("b",data.counts[status]),node("span",label));
+    stats.append(n);
+  }
+  panel.append(stats);
+  if (data.totals.length) {
+    const table = node("table",null,"voucher-totals");
+    table.append(node("caption","Included vouchers by type"));
+    const head = table.createTHead().insertRow();
+    for (const heading of ["Type","Count","Amount"]) {
+      const th = node("th",heading);
+      th.scope = "col";
+      head.append(th);
+    }
+    const body = table.createTBody();
+    for (const total of data.totals) {
+      const tr = body.insertRow();
+      const th = node("th",total.category);
+      th.scope = "row";
+      tr.append(th,node("td",total.count),node("td",rupees(total.amount)));
+    }
+    panel.append(table,node("p","Each balanced voucher counts once. Amounts can include tax. Only this file is included.","meta"));
+  } else {
+    panel.append(node("p","No vouchers qualified for totals."));
+  }
+
+  const filters = node("div",null,"row");
+  const status = field(filters,"Show vouchers","select","tally_status");
+  status.add(new Option("All statuses",""));
+  for (const [key,label] of Object.entries(statusLabels)) status.add(new Option(label,key));
+  if (data.counts.review) status.value = "review";
+  const search = field(filters,"Number, type or ledger","input","tally_search");
+  search.type = "search";
+  search.autocomplete = "off";
+  const resultCount = node("p",null,"meta");
+  resultCount.setAttribute("role","status");
+  const items = node("div",null,"voucher-list");
+  const nav = node("div",null,"row");
+  const previous = node("button","Previous vouchers","secondary");
+  const next = node("button","Next vouchers","secondary");
+  nav.append(previous,next);
+  let offset = 0;
+  const pageSize = 20;
+  function render() {
+    const q = search.value.trim().toLowerCase();
+    const matches = data.rows.filter(r => (!status.value || status.value === r.status) &&
+      (!q || [r.number, r.source_type, r.category, ...r.lines.map(l => l.ledger)]
+        .join(" ").toLowerCase().includes(q)));
+    const page = matches.slice(offset,offset + pageSize);
+    items.replaceChildren(...page.map(voucherDetails));
+    resultCount.textContent = matches.length ?
+      "Showing " + (offset + 1) + "–" + (offset + page.length) + " of " + matches.length :
+      "No vouchers match these filters.";
+    previous.hidden = offset === 0;
+    next.hidden = offset + pageSize >= matches.length;
+  }
+  status.onchange = search.oninput = () => { offset = 0; render(); };
+  function changePage(step) {
+    offset += step;
+    render();
+    resultCount.tabIndex = -1;
+    resultCount.focus({preventScroll:true});
+    resultCount.scrollIntoView({block:"start"});
+  }
+  previous.onclick = () => changePage(-pageSize);
+  next.onclick = () => changePage(pageSize);
+  render();
+  panel.append(filters,resultCount,items,nav);
+
+  const actions = node("div",null,"row");
+  if (preview) {
+    panel.append(node("p","Confirm this export belongs to " + data.client_name +
+      ". Saving stores the original and sends the entire file for independent review.","meta"));
+    const save = node("button","Save and submit for review");
+    save.id = "tally-save";
+    save.onclick = () => run(async () => {
+      if ($("client").value !== data.client_id || $("tally-month").value !== data.period) {
+        clearDayBook();
+        throw new Error("Client or period changed. Preview again.");
+      }
+      const result = await api("tally/import?" + new URLSearchParams({client_id:data.client_id, period:data.period}),
+        source,false,data.preview_id);
+      $("filter").value = result.reused ? "all" : "open";
+      await refresh();
+      $("report").elements.month.value = data.period;
+      focusDayBookReview(result.document_id);
+      return result.reused ? "Already saved. Opened existing review." : "Submitted Day Book for review.";
+    });
+    actions.append(save);
+  }
+  const clear = node("button",preview ? "Discard preview" : "Close evidence","secondary");
+  clear.onclick = () => {
+    clearDayBook();
+    $("tally-form").reset();
+    if (session.role === "reviewer") $("daybook").hidden = true;
+    if (preview) $("daybook").querySelector("summary").focus();
+    else focusDayBookReview(data.document_id);
+  };
+  actions.append(clear);
+  panel.append(actions);
+  title.focus({preventScroll:true});
+  title.scrollIntoView({block:"start"});
+}
+function focusDayBookReview(id) {
+  const button = $("inspect-" + id) || $("filter");
+  button.focus({preventScroll:true});
+  button.scrollIntoView({block:"center"});
+}
+async function previewDayBook(sample) {
+  clearDayBook();
+  const revision = dayBookRevision;
+  const client = $("client").value;
+  if (sample) {
+    $("tally-form").reset();
+    $("tally-month").value = "2026-11";
+  }
+  const period = $("tally-month").value;
+  const file = sample ? await api("tally/sample",undefined,true) : $("tally-file").files[0];
+  if (revision !== dayBookRevision) return "Preview cancelled.";
+  if (!file || (!sample && !file.name.toLowerCase().endsWith(".xml")) ||
+      file.size === 0 || file.size > 5 * 1024 * 1024) {
+    throw new Error("Choose a non-empty XML file up to 5 MiB.");
+  }
+  const data = await api("tally/preview?" + new URLSearchParams({client_id:client, period}),file);
+  if (revision !== dayBookRevision || $("client").value !== client) return "Preview cancelled.";
+  showDayBook(data,file);
+  return "Preview ready. Nothing saved.";
+}
+$("tally-form").oninput = clearDayBook;
+$("tally-form").onsubmit = event => {
+  event.preventDefault();
+  run(() => previewDayBook(false));
+};
+$("tally-sample").onclick = () => run(() => previewDayBook(true));
+function inspectDayBook(id) {
+  return run(async () => {
+    clearDayBook();
+    $("tally-form").reset();
+    const revision = dayBookRevision;
+    const client = $("client").value;
+    const data = await api("tally/documents/" + encodeURIComponent(id) + "?" +
+      new URLSearchParams({client_id:client}));
+    if (revision !== dayBookRevision || $("client").value !== client) return "Client or input changed.";
+    $("daybook").hidden = false;
+    $("daybook").open = true;
+    showDayBook(data,null);
+    return "Opened saved Day Book.";
+  });
+}

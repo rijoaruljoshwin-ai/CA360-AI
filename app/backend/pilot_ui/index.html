@@ -82,6 +82,19 @@
 <label>Filter announcements<input id="press-filter" type="search" placeholder="GST Council or corporate affairs"></label>
 <div id="press-list"></div>
 </details>
+<details id="daybook" hidden>
+<summary>Tally Day Book · Review vouchers</summary>
+<form id="tally-form">
+<p class="meta">Use a single month of synthetic INR vouchers in XML (Data Interchange). Check the selected client before saving.</p>
+<div class="row">
+<label>Voucher month<input id="tally-month" type="month" required value="2026-11"></label>
+<label>Day Book XML · Up to 5 MiB<input id="tally-file" type="file" accept=".xml" required></label>
+</div>
+<div class="row"><button>Preview vouchers</button>
+<button type="button" id="tally-sample" class="secondary">Try November 2026 sample</button></div>
+</form>
+<div id="tally-results"></div>
+</details>
 <details id="import">
 <summary>Compare purchase register with GSTR-2B</summary>
 <form id="compare">

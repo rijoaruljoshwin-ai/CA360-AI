@@ -296,6 +296,10 @@ def delete_document_route(doc_id: str):
         doc = db.get_document(doc_id, conn=conn)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
+        if actor() and conn.execute(
+            "SELECT 1 FROM tally_imports WHERE document_id=?", (doc_id,)
+        ).fetchone():
+            raise HTTPException(409, "The Day Book is linked to review evidence and must be retained.")
         db.delete_document(doc_id, conn=conn)
         db.recompute_client_status(doc["client_id"], period=doc["period"], conn=conn)
         db.add_audit_log(
