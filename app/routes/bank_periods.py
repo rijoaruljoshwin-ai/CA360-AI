@@ -166,6 +166,9 @@ def _submit(request, selected):
             f"{months[0]['period']} to {months[-1]['period']} · {len(report['items'])} book items · "
             f"{report['cheque_count']} identified cheques · {len(report['repeated_ids'])} repeated IDs across months."
         )
+        incomplete = sum(bool(item.get("instrument_check")) for item in report["items"])
+        if incomplete:
+            summary += f" Incomplete cheque details · {incomplete} to check."
         if not report["continuity"]:
             summary += " Approval blocked. Check month-end balances."
         rid = "rev-" + uuid4().hex

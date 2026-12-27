@@ -170,7 +170,11 @@ def test_optional_cheque_requires_strong_metadata(old, new):
     xml, _ = fixture_files("dec2026")
     assert old in xml
     evidence = engine.cheque_evidence(xml.replace(old, new, 1), "Practice bank")
-    assert 3 not in evidence and 4 in evidence
+    assert 4 in evidence
+    if new == b"Transfer":
+        assert 3 not in evidence
+    else:
+        assert evidence[3]["incomplete"] is True
 
 
 def test_bridge_and_original_amounts_do_not_treat_proposals_as_clearances(months):
@@ -323,3 +327,63 @@ def test_six_month_range_attribution_and_repeated_identifiers():
     repeated = engine.compare(runs)
     assert len(repeated["repeated_ids"]) == 1
     assert item(repeated, "CH-101")["status"] == "ambiguous"
+
+
+@pytest.mark.parametrize(
+    "old,changed",
+    [
+        (b"<INSTRUMENTNUMBER>000321</INSTRUMENTNUMBER>", b""),
+        (b"20261230</INSTRUMENTDATE>", b"20261330</INSTRUMENTDATE>"),
+        (b"Cheque</TRANSACTIONTYPE>", b"Cheque/DD</TRANSACTIONTYPE>"),
+        (
+            b"Cheque</TRANSACTIONTYPE>",
+            b"Cheque</TRANSACTIONTYPE><TRANSACTIONTYPE>Transfer</TRANSACTIONTYPE>",
+        ),
+        (b"</BANKALLOCATIONS.LIST>", b"</BANKALLOCATIONS.LIST><BANKALLOCATIONS.LIST/>"),
+        (b"000321", b"+000321"),
+        (
+            b"<TRANSACTIONTYPE>Cheque",
+            b"<CURRENCYNAME>USD</CURRENCYNAME><TRANSACTIONTYPE>Cheque",
+        ),
+        (b"<TRANSACTIONTYPE>Cheque", b"<TRANSACTIONTYPE><TYPE>Cheque</TYPE>"),
+    ],
+)
+def test_unreliable_instrument_never_defaults_to_payment_matching(old, changed):
+    raw, statement = fixture_files("dec2026")
+    assert old in raw
+    december = source(*MONTHS[1], (raw.replace(old, changed, 1), statement))
+    report = engine.compare([december, source(*MONTHS[2])])
+    target = item(report, "CH-101")
+    assert target["status"] == "ambiguous"
+    assert target["instrument_check"] == "incomplete"
+    assert target["candidate_balance"] is None and target["cheque"] is None
+    assert target["later"][0]["id"] == "JAN-01"
+    assert report["cheque_count"] == 1
+
+
+def test_incomplete_peer_can_still_disqualify_a_reused_cheque_number():
+    raw, statement = fixture_files("dec2026")
+    altered = raw.replace(b"000322", b"000321").replace(
+        b"20261231</INSTRUMENTDATE>", b"invalid</INSTRUMENTDATE>"
+    )
+    december = source(*MONTHS[1], (altered, statement))
+    report = engine.compare([december, source(*MONTHS[2])])
+    assert item(report, "CH-101")["status"] == "ambiguous"
+    assert item(report, "CH-102")["instrument_check"] == "incomplete"
+
+
+def test_inventory_ledger_can_flag_but_never_verify_an_instrument():
+    raw, statement = fixture_files("dec2026")
+    left = raw.rindex(b"<ALLLEDGERENTRIES.LIST>", 0, raw.index(b"000321"))
+    right = raw.index(b"</ALLLEDGERENTRIES.LIST>", left)
+    changed = (
+        raw[:left]
+        + b"<ALLINVENTORYENTRIES.LIST><AMOUNT>6200.00</AMOUNT><ACCOUNTINGALLOCATIONS.LIST>"
+        + raw[left + len(b"<ALLLEDGERENTRIES.LIST>") : right]
+        + b"</ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>"
+        + raw[right + len(b"</ALLLEDGERENTRIES.LIST>") :]
+    )
+    december = source(*MONTHS[1], (changed, statement))
+    target = item(engine.compare([december, source(*MONTHS[2])]), "CH-101")
+    assert target["instrument_check"] == "incomplete"
+    assert target["cheque"] is target["candidate_balance"] is None

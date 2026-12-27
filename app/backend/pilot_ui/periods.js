@@ -114,7 +114,7 @@ const periodDesk = (() => {
     const card = node("details",null,"bank-case");
     const summary = node("summary");
     summary.append(node("span",labels[item.status],"bank-status " + (item.status === "candidate" ? "pending-check" : "open-item")),
-      node("span",item.cheque ? "Cheque " + item.cheque.number : item.voucher),
+      node("span",item.cheque ? "Cheque " + item.cheque.number : item.voucher + (item.instrument_check ? " · Check cheque" : "")),
       node("span",financialAmount(item.outstanding)),node("span",item.age_days + " days","meta"));
     card.append(summary);
     card.ontoggle = () => {
@@ -194,6 +194,11 @@ const periodDesk = (() => {
     const status = field(filters,"Book items","select","period_status");
     status.add(new Option("All items","all"));
     status.add(new Option("Cheques only","cheques"));
+    const incomplete = report.items.filter(i => i.instrument_check).length;
+    if (incomplete) {
+      status.add(new Option("Incomplete cheque details (" + incomplete + ")","instrument"));
+      results.append(node("p","Check incomplete cheque details before assessing settlement. Affected vouchers · " + incomplete,"financial-warning"));
+    }
     for (const [key,label] of Object.entries(labels)) if (report.counts[key])
       status.add(new Option(label + " (" + report.counts[key] + ")",key));
     const ageBand = field(filters,"Voucher age","select","period_age");
@@ -206,7 +211,7 @@ const periodDesk = (() => {
     function draw() {
       const q = query.value.trim().toLowerCase();
       const matches = report.items.filter(i => (ageBand.value === "all" || i.age_band === ageBand.value) && (status.value === "all" || status.value === i.status ||
-        (status.value === "cheques" && i.cheque)) && (i.voucher + " " + (i.cheque?.number || "")).toLowerCase().includes(q));
+        (status.value === "cheques" && i.cheque) || (status.value === "instrument" && i.instrument_check)) && (i.voucher + " " + (i.cheque?.number || "")).toLowerCase().includes(q));
       list.replaceChildren();
       financialPages(list,matches,itemCard,"No single-voucher book items match these filters.");
     }

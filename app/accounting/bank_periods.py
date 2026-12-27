@@ -27,17 +27,39 @@ def cheque_evidence(raw, ledger):
     instruments = {}
     for position, voucher in enumerate(tally._read_vouchers(raw, set()), 1):
         # Excluded entries can have unsupported structures. They never become items.
-        allocations = [
-            entry
-            for entry in voucher
-            if entry.tag in tally._LEDGERS
-            and entry.findtext("LEDGERNAME", "").strip() == ledger
-        ]
+        allocations = []
+        for child in voucher:
+            if child.tag in tally._LEDGERS:
+                entries = [child]
+            elif child.tag in tally._INVENTORY:
+                entries = child.findall("ACCOUNTINGALLOCATIONS.LIST")
+            else:
+                continue
+            allocations.extend(
+                e for e in entries if e.findtext("LEDGERNAME", "").strip() == ledger
+            )
         if len(allocations) != 1:
             continue
         entry = allocations[0]
         parts = entry.findall("BANKALLOCATIONS.LIST")
-        if len(parts) != 1:
+        declared = any(
+            "cheque" in "".join(tag.itertext()).casefold()
+            for part in parts
+            for tag in part.findall("TRANSACTIONTYPE")
+        )
+        if not declared:
+            continue
+        # Keep a declaration separate from verified details. A malformed cheque
+        # must not fall back to ordinary payment or split-payment rules. Reserve
+        # plausible numbers for collision checks without exporting them.
+        numbers = {
+            value.casefold()
+            for part in parts
+            for tag in part.findall("INSTRUMENTNUMBER")
+            if CODE.fullmatch(value := "".join(tag.itertext()).strip())
+        }
+        instruments[position] = {"incomplete": True, "numbers": sorted(numbers)}
+        if entry.tag not in tally._LEDGERS or len(parts) != 1:
             continue
         part = parts[0]
         try:
@@ -47,6 +69,8 @@ def cheque_evidence(raw, ledger):
             amount = tally._paise(tally._field(part, "AMOUNT"))
             if (
                 kind.casefold() == "cheque"
+                and tally._field(part, "CURRENCYNAME").casefold()
+                in {"", "inr", "₹", "rs.", "rs"}
                 and CODE.fullmatch(number)
                 and amount
                 and amount > 0
@@ -61,7 +85,7 @@ def cheque_evidence(raw, ledger):
                     "date": date.fromisoformat(day).isoformat(),
                 }
         except ValueError:
-            # A malformed optional instrument must never turn an ordinary payment into a cheque.
+            # Keep the incomplete marker when optional fields conflict.
             continue
     return instruments
 
@@ -168,6 +192,11 @@ def _assess(item, later, reused, duplicate, broken):
         return (
             "discontinuity",
             "Bank or book balances do not continue across the selected months.",
+        )
+    if item.get("instrument_check"):
+        return (
+            "ambiguous",
+            "Cheque details are incomplete or inconsistent. Check the original allocation before assessing settlement.",
         )
     if duplicate:
         return (
@@ -277,7 +306,10 @@ def compare(sources):
                 voucher_counts[book["id"].casefold()] += 1
                 instrument = instruments.get(book["row"])
                 if instrument:
-                    cheque_counts[instrument["number"].casefold()] += 1
+                    if instrument.get("incomplete"):
+                        cheque_counts.update(instrument["numbers"])
+                    else:
+                        cheque_counts[instrument["number"].casefold()] += 1
             if (
                 case["status"] not in {"books_only", "partial"}
                 or len(case["books"]) != 1
@@ -285,6 +317,7 @@ def compare(sources):
                 continue
             book = case["books"][0]
             cheque = instruments.get(book["row"])
+            incomplete = bool(cheque and cheque.get("incomplete"))
             targets.append(
                 {
                     "period": period,
@@ -295,7 +328,8 @@ def compare(sources):
                     "line": book["lines"][0],
                     "date": book["date"],
                     "amount": book["amount"],
-                    "cheque": cheque,
+                    "cheque": None if incomplete else cheque,
+                    **({"instrument_check": "incomplete"} if incomplete else {}),
                     "outstanding": money(-_units(case["difference"])),
                     "original_bank": [
                         _statement_entry(period, n, case, r) for r in case["bank"]

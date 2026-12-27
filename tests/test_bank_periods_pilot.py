@@ -20,8 +20,10 @@ bank_workspace = support.pilot
 BASE = "/api/bank/periods"
 
 
-def month(users, label, period, *, csv_filter=None, approved=True):
+def month(users, label, period, *, csv_filter=None, xml_filter=None, approved=True):
     xml, raw = fixture_files(label)
+    if xml_filter:
+        xml = xml_filter(xml)
     if csv_filter:
         raw = csv_filter(raw)
     c = users["owner"]
@@ -249,3 +251,89 @@ def test_pending_comparison_remains_bound_to_the_versioned_evidence(
     with patch("app.accounting.bank_periods.VERSION", 99):
         assert read(reviewer, run, True).status_code == 409
     assert read(c, run, True).status_code == 200
+
+
+def test_incomplete_cheque_is_visible_through_review_and_export(
+    bank_workspace, sources
+):
+    users, _, _ = bank_workspace
+    worker, reviewer = users["worker"], users["reviewer"]
+    december = month(
+        users,
+        *MONTHS[1],
+        xml_filter=lambda b: b.replace(
+            b"<INSTRUMENTNUMBER>000321</INSTRUMENTNUMBER>", b""
+        ),
+    )
+    selected = [december, sources[2]]
+    request = register(worker, selected)
+    result = worker.post(BASE + "/submit", json=request)
+    assert result.status_code == 200
+    run = result.json()
+    queue = reviewer.get("/api/reviews?client_id=c1").json()["reviews"]
+    summary = next(r["evidence"] for r in queue if r["id"] == run["review_id"])
+    assert "Incomplete cheque details" in summary
+    evidence = read(reviewer, run).json()
+    target = next(item for item in evidence["items"] if item["voucher"] == "CH-101")
+    assert target["instrument_check"] == "incomplete"
+    assert target["cheque"] is target["candidate_balance"] is None
+    assert target["later"][0]["id"] == "JAN-01"
+    assert evidence["cheque_count"] == 1 and "candidate" not in evidence["counts"]
+    assert read(worker, run, True).status_code == 409
+    assert (
+        decision(
+            reviewer, run, comment="Keep open pending the original cheque."
+        ).status_code
+        == 200
+    )
+    result = read(worker, run, True)
+    assert result.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(result.content.decode("utf-8-sig"))))
+    book = next(r for r in rows if r["record"] == "book" and r["voucher"] == "'CH-101")
+    assert book["status"] == "ambiguous" and "incomplete" in book["reason"]
+    assert book["original_outstanding_inr"] == "-6200.00"
+    assert (
+        book["candidate_balance_inr"] == book["cheque"] == book["instrument_date"] == ""
+    )
+    assert any(
+        r["record"] == "later"
+        and r["item"] == book["item"]
+        and r["transaction"] == "'JAN-01"
+        for r in rows
+    )
+    assert read(users["other"], run, True).status_code == 404
+
+
+def test_old_false_candidate_cannot_be_reused_or_exported(bank_workspace, sources):
+    from app.accounting.bank_periods import cheque_evidence
+
+    users, _, _ = bank_workspace
+    worker, reviewer = users["worker"], users["reviewer"]
+    december = month(
+        users,
+        *MONTHS[1],
+        xml_filter=lambda b: b.replace(
+            b"20261230</INSTRUMENTDATE>", b"invalid</INSTRUMENTDATE>"
+        ),
+    )
+    pair = [december, sources[2]]
+
+    def old_parser(raw, ledger):
+        return {
+            k: v
+            for k, v in cheque_evidence(raw, ledger).items()
+            if not v.get("incomplete")
+        }
+
+    # Simulate an approved report made before the parser distinguished
+    # declarations from complete instruments. Keep both original files intact.
+    with patch("app.accounting.bank_periods.cheque_evidence", old_parser):
+        old = register(worker, pair)
+        run = worker.post(BASE + "/submit", json=old).json()
+        assert read(reviewer, run).json()["counts"]["candidate"] == 1
+        assert decision(reviewer, run).status_code == 200
+    assert read(worker, run).status_code == 409
+    assert read(reviewer, run, True).status_code == 409
+    assert worker.post(BASE + "/submit", json=old).status_code == 409
+    assert worker.post(BASE + "/submit", json=register(worker, pair)).status_code == 409
+    assert preview(worker, pair)["counts"]["ambiguous"] == 1

@@ -314,24 +314,15 @@ def exercise_periods(staff, reviewer, other):
         expect(card).to_have_count(0)
         expect(reviewer.locator("#refresh")).to_be_enabled()
 
-    for month, suffix in (("2026-12", "dec2026"), ("2027-01", "jan2027")):
-        reload(staff)
-        staff.locator("#period-panel > summary").click()
-        staff.locator("#period-inputs details summary").click()
-        staff.locator("#period-example").select_option(month)
-        for button, name in (("period-xml", f"synthetic_daybook_{suffix}.xml"),
-                             ("period-csv", f"synthetic_bank_balances_{suffix}.csv")):
-            with staff.expect_download() as download:
-                staff.locator("#" + button).click()
-            assert download.value.path().read_bytes() == (SAMPLES / name).read_bytes()
+    def submit_month(month, suffix, xml):
         staff.locator("#daybook > summary").click()
         staff.locator("#tally-month").fill(month)
-        staff.locator("#tally-file").set_input_files(SAMPLES / f"synthetic_daybook_{suffix}.xml")
+        staff.locator("#tally-file").set_input_files(xml)
         staff.get_by_role("button", name="Preview vouchers").click()
         staff.locator("#tally-save").click()
         expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
         staff.locator("#bank-panel > summary").click()
-        option = staff.locator("#bank-book option").filter(has_text=month)
+        option = staff.locator("#bank-book option").filter(has_text=month).filter(has_text="PENDING REVIEW")
         staff.locator("#bank-book").select_option(option.get_attribute("value"))
         staff.locator("#bank-file").set_input_files(SAMPLES / f"synthetic_bank_balances_{suffix}.csv")
         staff.get_by_role("button", name="Preview bank reconciliation").click()
@@ -343,10 +334,23 @@ def exercise_periods(staff, reviewer, other):
         approve(cards.filter(has_text="Review Day Book"))
         approve(cards.filter(has_text="Review bank reconciliation"))
 
+    for month, suffix in (("2026-12", "dec2026"), ("2027-01", "jan2027")):
+        reload(staff)
+        staff.locator("#period-panel > summary").click()
+        staff.locator("#period-inputs details summary").click()
+        staff.locator("#period-example").select_option(month)
+        for button, name in (("period-xml", f"synthetic_daybook_{suffix}.xml"),
+                             ("period-csv", f"synthetic_bank_balances_{suffix}.csv")):
+            with staff.expect_download() as download:
+                staff.locator("#" + button).click()
+            assert download.value.path().read_bytes() == (SAMPLES / name).read_bytes()
+        submit_month(month, suffix, SAMPLES / f"synthetic_daybook_{suffix}.xml")
+
     reload(staff)
     staff.locator("#period-panel > summary").click()
     choices = staff.locator("#period-choices input")
     expect(choices).to_have_count(3)
+    original_december = choices.nth(1).get_attribute("value")
     choices.first.check()
     choices.last.check()
     staff.locator("#period-preview").click()
@@ -394,6 +398,33 @@ def exercise_periods(staff, reviewer, other):
         rows = list(csv.DictReader(stream))
     assert len([r for r in rows if r["record"] == "month"]) == 3
     assert any(r["cheque"] == "'000322" and r["status"] == "open" for r in rows)
+
+    # Import a second December Day Book with the same debit but no cheque number.
+    reload(staff)
+    data = (SAMPLES / "synthetic_daybook_dec2026.xml").read_bytes()
+    submit_month("2026-12", "dec2026", {
+        "name": "incomplete.xml", "mimeType": "application/xml",
+        "buffer": data.replace(b"<INSTRUMENTNUMBER>000321</INSTRUMENTNUMBER>", b""),
+    })
+    reload(staff)
+    staff.locator("#period-panel > summary").click()
+    expect(choices).to_have_count(4)
+    for choice in choices.all():
+        if choice.get_attribute("data-month") in {"2026-12", "2027-01"} and choice.get_attribute("value") != original_december:
+            choice.check()
+    staff.locator("#period-preview").click()
+    expect(panel).to_contain_text("Check incomplete cheque details")
+    panel.locator("[name=period_status]").select_option("instrument")
+    expect(panel.locator(".bank-case")).to_have_count(1)
+    panel.locator(".bank-case summary").click()
+    expect(panel).to_contain_text("CH-101")
+    expect(panel).to_contain_text("JAN-01")
+    expect(panel).not_to_contain_text("Remaining if confirmed")
+    expect(panel).not_to_contain_text("000321")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    panel.locator("[name=period_status]").select_option("cheques")
+    expect(panel.locator(".bank-case")).to_have_count(1)
+    expect(panel).to_contain_text("Cheque 000322")
     reload(staff)
     staff.locator("#filter").select_option("closed")
     staff.get_by_role("button", name="Inspect cross-month evidence").click()
