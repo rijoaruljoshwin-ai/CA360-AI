@@ -20,7 +20,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import compile_path
 
-from app.ai.gst_reference import answer as gst_answer
+from app.ai.gst_reference import answer as gst_answer, catalog
+from app.ai.pib_notices import PressFeed
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
@@ -135,6 +136,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
     api.state.security = store
     assignments.initialize_access(store)
     feed = NoticeFeed()
+    press = PressFeed()
     init_lock = Lock()
     initialized = set()
     origin = f"http://{HOST}:{port}"
@@ -231,14 +233,17 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                 request.headers.get("x-ca360-session", "").encode(), context.encode()
             ):
                 return response(409, "Session changed. Sign in again.")
-            if path == "/api/reference/notices" and method in ("GET", "POST"):
+            if path == "/api/reference/catalog" and method == "GET":
+                return JSONResponse(catalog(), headers={"Cache-Control": "no-store"})
+            if path in ("/api/reference/notices", "/api/reference/press") and method in ("GET", "POST"):
                 if method == "POST" and (size > 32 or await request.json() != {}):
                     return response(400, "Refresh accepts no parameters.")
-                result = await run_in_threadpool(feed.read, method == "POST")
+                selected = press if path.endswith("/press") else feed
+                result = await run_in_threadpool(selected.read, method == "POST")
                 await run_in_threadpool(
                     store.audit,
                     actor,
-                    "reference.notices",
+                    "reference.press" if selected is press else "reference.notices",
                     result["mode"],
                     secrets.token_hex(12),
                 )

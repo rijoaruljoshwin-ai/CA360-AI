@@ -26,9 +26,10 @@
 <div id="members" aria-live="polite"></div>
 </details>
 <details id="reference">
-<summary>Ask CA360 · Indian tax reference</summary>
-<p class="meta">GST Portal and Income Tax Department guidance. Check current rules for the tax period with a CA. Leave out client details.</p>
-<form id="ask"><label>Tax question<input name="question" list="examples" maxlength="300" required autocomplete="off" placeholder="Can I revise a filed GSTR-3B?"></label>
+<summary>Ask CA360 · Indian accounting and tax reference</summary>
+<p class="meta">GST Portal, Income Tax Department, MCA and ICAI guidance. Check current rules for the tax period with a CA. Leave out client details.</p>
+<p id="coverage" class="meta" aria-live="polite"></p>
+<form id="ask"><label>Browse reference topics<select id="topic-choice"><option value="">Choose a topic</option></select></label><label>Accounting or tax question<input name="question" list="examples" maxlength="300" required autocomplete="off" placeholder="Can I revise a filed GSTR-3B?"></label>
 <datalist id="examples">
 <option value="How do I reconcile GSTR-2B with books?"></option>
 <option value="Can I take ITC twice?"></option>
@@ -54,6 +55,15 @@
 <p id="checked" role="status"></p>
 <label>Filter by topic or notification number<input id="notice-filter" type="search" placeholder="Transfer pricing or 153/2026"></label>
 <div id="notice-list"></div>
+</details>
+<details id="press">
+<summary>Press Information Bureau · Regulatory announcements</summary>
+<p class="meta">Selected relevant press releases, not a complete legal register. Recommendations and announcements are not enactments. Check original notifications and effective dates.</p>
+<div class="row"><button id="fetch-press">Refresh official RSS</button>
+<a href="https://www.pib.gov.in/ViewRss.aspx?lang=1&amp;reg=3" target="_blank" rel="noopener noreferrer">Official RSS directory</a></div>
+<p id="press-checked" role="status"></p>
+<label>Filter announcements<input id="press-filter" type="search" placeholder="GST Council or corporate affairs"></label>
+<div id="press-list"></div>
 </details>
 <details id="import">
 <summary>Compare purchase register with GSTR-2B</summary>

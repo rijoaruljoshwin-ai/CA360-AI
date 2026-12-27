@@ -99,6 +99,29 @@ class TenantPilotTests(unittest.TestCase):
             "reference.gst", self.client("beta-admin").get("/api/security/audit").text
         )
 
+    def test_official_catalog_and_press_access(self):
+        from unittest.mock import patch
+        with TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as guest:
+            for endpoint in ("/api/reference/catalog", "/api/reference/press"):
+                self.assertEqual(guest.get(endpoint).status_code, 401)
+        staff = self.client("alpha-staff")
+        endpoint = "/api/reference/press"
+        result = staff.get("/api/reference/catalog")
+        self.assertEqual(len(result.json()["topics"]), 37)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(staff.get(endpoint, headers={"X-CA360-Session":"wrong"}).status_code, 409)
+        rows = staff.get(endpoint).json()["rows"]
+        self.assertEqual(len(rows), 4)
+        with patch("app.ai.pib_notices.fetch", return_value=[]) as fetch:
+            self.assertEqual(staff.post(endpoint,json={"query":"private-marker"}).status_code, 400)
+            fetch.assert_not_called()
+            self.assertEqual(staff.post(endpoint,json={}).json()["mode"], "no_relevant_items")
+            fetch.assert_called_once_with()
+        log = self.client("alpha-admin").get("/api/security/audit").text
+        self.assertIn("reference.press", log)
+        self.assertNotIn("private-marker", log)
+        self.assertNotIn("reference.press", self.client("beta-admin").get("/api/security/audit").text)
+
     def test_anonymous_forged_origin_and_unlisted(self):
         c = TestClient(self.app, base_url=ORIGIN)
         self.assertEqual(c.get("/api/dashboard").status_code, 401)

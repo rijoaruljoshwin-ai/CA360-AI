@@ -2,10 +2,13 @@
 on original examples only. Answers and citations are reviewed independently.
 """
 
+import json
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = "https://tutorial.gst.gov.in/"
 TWO = ROOT + "downloads/news/updated%20advisory_gstr_2b_12_10_2021.pdf#page=2"
@@ -24,6 +27,10 @@ class Topic:
     source: str
     url: str
     examples: tuple[str, ...]
+    category: str = "GST"
+    source_kind: str = "Portal guidance"
+    checked: str = CHECKED
+    effective_note: str = ""
 
 
 AIS = "https://www.incometax.gov.in/iec/foportal/sites/default/files/2022-07/Click%20Here_1.pdf#page=1"
@@ -214,6 +221,7 @@ TOPICS = {
 
 
 def normalize(text):
+    text = re.sub(r"\bspice\s*\+", "spice plus", text, flags=re.I)
     text = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
     return re.sub(r"\b(?:gstr *)?([123]) *([ab])\b", r"\1\2", text)
 
@@ -244,6 +252,45 @@ def features(text):
     ]
 
 
+# Curated, locally versioned examples and paraphrases. No runtime web content
+# can mutate this training set or become an answer without review.
+_ALLOWED = {"tutorial.gst.gov.in", "www.incometax.gov.in", "mca.gov.in",
+            "www.mca.gov.in", "www.icai.org", "icai.org"}
+for key in ("ais", "history", "tis"):
+    TOPICS[key] = replace(TOPICS[key], category="Income tax")
+for record in json.loads(Path(__file__).with_name("official_topics.json").read_text(encoding="utf-8")):
+    key = record.pop("id")
+    if key in TOPICS:
+        raise ValueError("Duplicate reference topic")
+    record["examples"] = tuple(record["examples"])
+    TOPICS[key] = Topic(**record)
+seen = set()
+for topic in TOPICS.values():
+    link = urlsplit(topic.url)
+    if link.scheme != "https" or link.netloc not in _ALLOWED:
+        raise ValueError("Reference source must be official HTTPS")
+    re.compile(topic.form)
+    re.compile(topic.scope)
+    for example in topic.examples:
+        phrase = normalize(example)
+        if not phrase or phrase in seen:
+            raise ValueError("Duplicate or empty training example")
+        seen.add(phrase)
+
+
+def matches_form(topic, question):
+    return re.search(r"\b(?:" + topic.form + r")\b", question)
+
+
+def catalog():
+    return {
+        "topics": [{"id": key, "category": t.category, "title": t.title,
+                    "example": t.examples[0]} for key, t in TOPICS.items()],
+        "training_examples": sum(len(t.examples) for t in TOPICS.values()),
+        "source_urls": len({t.url for t in TOPICS.values()}),
+    }
+
+
 COUNTS = {
     key: Counter(word for example in topic.examples for word in features(example))
     for key, topic in TOPICS.items()
@@ -253,14 +300,16 @@ VOCAB = set().union(*COUNTS.values())
 
 def classify(question):
     tokens = [word for word in features(question) if word in VOCAB]
+    q = normalize(question)
     scores = {
         key: sum(
             math.log((counts[word] + 1) / (counts.total() + len(VOCAB)))
             for word in tokens
         )
         for key, counts in COUNTS.items()
+        if matches_form(TOPICS[key], q)
     }
-    return max(scores, key=scores.get) if tokens else None
+    return max(scores, key=scores.get) if tokens and scores else None
 
 
 def answer(question):
@@ -270,9 +319,15 @@ def answer(question):
         "answer": "No reviewed answer for this question. Try one tax topic at a time or refer the matter to a CA.",
         "sources": [],
     }
+    # Never interpret an identifier or date as a fact about a client.
+    if re.search(r"\b(?:[A-Z]{5}\d{4}[A-Z]|\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}|\d{8,})\b",
+                 question, re.I):
+        return fallback
+    # The two named enactments are topic names, not arbitrary year queries.
+    checked_q = re.sub(r"\bincome tax (?:act 2025|rules 2026)\b", "income tax enactment", q)
     if re.search(
         r"\b(rates?|penalt(?:y|ies)|interest|deadlines?|eligible|eligibility|refunds?|notifications?|sections?|gstin|amount|today|latest|fy|fees?|thresholds?|turnover|limits?|slabs?|compulsory|applicability|exemptions?|20\d\d)\b|due date",
-        q,
+        checked_q,
     ):
         return fallback
     forms = set(re.findall(r"\b(?:[123][ab]|(?:gstr *)?9 *c|ais|tis|pmt *0?9)\b", q))
@@ -281,7 +336,7 @@ def answer(question):
     candidates = [
         k
         for k, t in TOPICS.items()
-        if re.search(r"\b(?:" + t.form + r")\b", q)
+        if matches_form(t, q)
         and re.search(r"\b(?:" + t.scope + r")", q)
     ]
     key = classify(q)
@@ -291,6 +346,8 @@ def answer(question):
     return {
         "topic": key,
         "title": topic.title,
+        "category": topic.category,
+        "effective_note": topic.effective_note,
         "answer": topic.answer,
-        "sources": [{"label": topic.source, "url": topic.url, "checked": CHECKED}],
+        "sources": [{"label": topic.source, "url": topic.url, "checked": topic.checked, "kind": topic.source_kind}],
     }

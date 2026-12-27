@@ -73,15 +73,15 @@ The endurance test re-creates the application over the same temporary databases.
 
 Keep the service on loopback. The pilot seeds sample data. SQLite contents, extracted invoice data, identity records, JSON report payloads, upload temporary files, and the CSV Desk working data remain unencrypted by this module. The local operator can edit the audit database. File encryption does not make the pilot suitable for confidential records. A firm still needs secure hosting, TLS, identity management with MFA, independent verification of access policies, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
 
-## Ask CA360 · Indian tax reference
+## Ask CA360 · Indian accounting and tax reference
 
-Sign in on port 43170 and expand the Indian tax reference panel. Ask a short English question about a single topic. Examples include “Can I revise a filed GSTR-3B?” and “When do I recompute GSTR-2B after IMS changes?”
+Sign in on port 43170 and expand the Indian accounting and tax reference panel. Ask a short English question about a single topic. Examples include “Can I revise a filed GSTR-3B?” and “When do I recompute GSTR-2B after IMS changes?”
 
-The pilot trains a small multinomial Naive Bayes topic classifier in memory on 62 original example questions in app/ai/gst_reference.py. Equal topic priors and Laplace smoothing are used. A matching form and topic cue must agree with the predicted class. The response uses a fixed paraphrase and a GST Portal or Income Tax Department citation. No client records or user questions enter the training set. The security log stores the actor and match outcome. Opening a citation leaves the offline application.
+The pilot trains a small multinomial Naive Bayes topic classifier in memory on 212 original example questions covering 37 topics across GST, income tax, company law, accounting and auditing. The versioned knowledge pack is app/ai/official_topics.json, alongside the original topics in app/ai/gst_reference.py. Equal topic priors and Laplace smoothing are used. The classifier scores matching forms; exactly one matching topic cue must agree with the winner. Answers are fixed original paraphrases, with 31 distinct official source URLs across the GST Portal, Income Tax Department, MCA and ICAI. This is not a general-purpose LLM or personalized professional advice. No client records or user questions enter the training set. The security log stores the actor and match outcome. Opening a citation leaves the offline application.
 
-Coverage is limited to 12 Indian tax topics. The sources include older advisories. The checked date records retrieval, not legal validity for any tax period. The classifier can misroute questions. Never rely on it for entitlement, filing, deadlines or rates. No general language model weights changed. The legacy assistant is separate.
+Coverage is limited to the 37 listed reference topics. The sources include older advisories. The checked date records retrieval, not legal validity for any tax period. The classifier can misroute questions. Never rely on it for entitlement, filing, deadlines or rates. No general language model weights changed. The legacy assistant is separate.
 
-For updates, check the linked official publication and later amendments, revise the answer and source date, add examples and independent questions, then run tests/test_gst_reference.py and the pilot browser check. The small regression set is not a field accuracy estimate.
+For updates, check the linked official publication and later amendments, revise the answer and source date, add examples and independent questions, then run tests/test_gst_reference.py, tests/test_official_knowledge.py and the pilot browser check. The small regression set is not a field accuracy estimate.
 
 ## Income Tax Department notices
 
@@ -93,3 +93,14 @@ This is a partial index of numbered notifications on the first news page. When a
 ## Cross-desk checks
 
 Run `python -m tests.dual_desk_access` with the test dependencies above. Add `--minutes 27` for a longer check. It starts temporary synthetic workspaces, grants the same person different clients on each desk, checks allowed and denied requests concurrently, then tests session revocation from each desk. No existing pilot data is used.
+
+## PIB regulatory announcements
+
+Open the Press Information Bureau panel to see a curated selection of four press releases checked 27 December 2026. Refresh requests the fixed official RSS endpoint from the server, without user queries, client files or credentials. Only bounded XML, recognized official release links, publication dates and broad topic labels are accepted. The app retains previously saved entries, caps the list at 100, and distinguishes an unavailable feed from a successfully parsed feed with no relevant items. Refresh is limited to once per five minutes per process; results are in memory, and restart restores the bundled seed. The parser and refresh behavior are tested with fixtures; current live RSS retrieval depends on the server's network and has not been verified end to end in the restricted development environment. Press releases are discovery pointers, not legal authority. They do not alter training examples or issue automatic compliance actions.
+
+## Knowledge verification requirements
+
+- Source-check date records when a reference was researched, not the date its legal provisions apply. The new Act and Rules entries explicitly identify their 1 April 2026 transition and require subsequent amendments and applicable periods to be checked.
+- The user chooses a topic or enters one short question; questions requiring rates, dates, amounts, thresholds, eligibility or other individualized conclusions are outside coverage. The guards are intentionally conservative and do not guarantee every possible ambiguous wording will be detected.
+- Review sources and subsequent amendments with a qualified CA before use in a real engagement. For every new topic, write original examples and a short source-grounded answer. Keep an independent test set and add negative tests. Do not copy long official publications into the model or train on private client data.
+- This release adds 25 independently worded held-out question checks, plus regression checks for conflicting topics, identifiers, year-specific requests, feed parsing, stale-cache behavior and example counts. The constructed evaluation fixtures measure coverage of those cases only; they are not an estimate of real-world accuracy.

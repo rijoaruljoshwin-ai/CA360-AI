@@ -40,6 +40,14 @@ function lock() {
   $("notice-list").replaceChildren();
   $("checked").textContent = "";
   noticeRows = [];
+  $("press").open = false;
+  $("press-filter").value = "";
+  $("press-list").replaceChildren();
+  $("press-checked").textContent = "";
+  pressRows = [];
+  $("reference").open = false;
+  $("coverage").textContent = "";
+  $("topic-choice").replaceChildren(new Option("Choose a topic", ""));
   $("compare").reset();
   $("report").reset();
   session = null;
@@ -327,6 +335,31 @@ setInterval(checkAccess, 30000);
 document.addEventListener("visibilitychange",checkAccess);
 window.addEventListener("focus",checkAccess);
 
+async function loadCatalog() {
+  const data = await api("reference/catalog");
+  const select = $("topic-choice");
+  select.replaceChildren(new Option("Choose a topic", ""));
+  const groups = new Map();
+  for (const topic of data.topics) {
+    if (!groups.has(topic.category)) {
+      const group = document.createElement("optgroup");
+      group.label = topic.category;
+      select.append(group);
+      groups.set(topic.category, group);
+    }
+    groups.get(topic.category).append(new Option(topic.title, topic.example));
+  }
+  $("coverage").textContent = data.topics.length + " reference topics · " + data.training_examples + " training examples";
+}
+$("reference").ontoggle = () => {
+  if ($("reference").open && session) run(loadCatalog);
+};
+$("topic-choice").onchange = () => {
+  if ($("topic-choice").value) {
+    $("ask").elements.question.value = $("topic-choice").value;
+    $("guidance").replaceChildren();
+  }
+};
 $("ask").onsubmit = event => {
   event.preventDefault();
   run(async () => {
@@ -337,12 +370,13 @@ $("ask").onsubmit = event => {
     if (question !== $("ask").elements.question.value) return "Search again for the edited question.";
     if (result.title) panel.append(node("h3",result.title));
     panel.append(node("p",result.answer));
+    if (result.effective_note) panel.append(node("p", result.effective_note, "meta"));
     for (const source of result.sources) {
       const link = node("a",source.label);
       link.href = source.url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      panel.append(link,node("p","Source checked " + source.checked,"meta"));
+      panel.append(link,node("p",(source.kind ? source.kind + " · " : "") + "Source checked " + source.checked,"meta"));
     }
     return result.topic ? "Reference found." : "Outside reference coverage.";
   });
@@ -376,6 +410,38 @@ function showNotices(refresh) {
 $("notices").ontoggle = () => { if ($("notices").open && session) showNotices(false); };
 $("fetch-notices").onclick = () => showNotices(true);
 $("notice-filter").oninput = filterNotices;
+
+let pressRows = [];
+function filterPress() {
+  const query = $("press-filter").value.trim().toLowerCase();
+  const list = $("press-list");
+  list.replaceChildren();
+  for (const item of pressRows) {
+    if (![item.ref,item.label,item.posted].join(" ").toLowerCase().includes(query)) continue;
+    const card = node("article");
+    const link = node("a",item.label);
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    card.append(link,node("p","PIB release " + item.ref + " · Posted " + item.posted,"meta"));
+    list.append(card);
+  }
+  if (!list.childElementCount) list.append(node("p","No matching announcements in this list."));
+}
+function showPress(refresh) {
+  return run(async () => {
+    const result = await api("reference/press",refresh ? {} : undefined);
+    pressRows = result.rows;
+    const label = {saved:"Saved selection",refreshed:"RSS refreshed",no_relevant_items:"RSS checked · No relevant items",unavailable:"Refresh unavailable · Saved selection"}[result.mode];
+    const stamp = result.checked.length === 10 ? result.checked : new Date(result.checked).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}) + " IST";
+    $("press-checked").textContent = label + " · Checked " + stamp + " · Updates limited to once every five minutes.";
+    filterPress();
+    return label;
+  });
+}
+$("press").ontoggle = () => { if ($("press").open && session) showPress(false); };
+$("fetch-press").onclick = () => showPress(true);
+$("press-filter").oninput = filterPress;
 
 async function loadMembers(change) {
   const id = $("client").value;

@@ -170,7 +170,16 @@ def main():
                 expect(reviewer.locator("#notice-list")).to_contain_text(
                     "Transfer pricing"
                 )
+                reviewer.locator("#press summary").click()
+                expect(reviewer.locator("#press-checked")).to_contain_text("Saved")
+                reviewer.locator("#press-filter").fill("2320934")
+                expect(reviewer.locator("#press-list article")).to_have_count(1)
+                expect(reviewer.locator("#press-list a")).to_have_attribute("href","https://www.pib.gov.in/PressReleasePage.aspx?PRID=2320934&lang=1&reg=3")
                 reviewer.locator("#reference summary").click()
+                expect(reviewer.locator("#coverage")).to_contain_text("37 reference topics")
+                reviewer.locator("#topic-choice").select_option(label="Locate the notified Income-tax Rules, 2026")
+                reviewer.locator("#ask button").click()
+                expect(reviewer.locator("#guidance")).to_contain_text("1 April 2026")
                 reviewer.locator("#ask input").fill("How do I submit AIS feedback?")
                 reviewer.locator("#ask button").click()
                 expect(reviewer.locator("#guidance a")).to_contain_text(
