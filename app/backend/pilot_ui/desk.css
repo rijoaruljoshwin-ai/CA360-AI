@@ -89,3 +89,8 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .monthly-evidence{border-top:1px solid #d6e0e8;margin-top:16px;font-variant-numeric:tabular-nums}
 .monthly-evidence>h4{scroll-margin-top:96px;margin:14px 0 6px}
 .monthly-evidence p{margin:8px 0}
+#bank-mapping{margin:16px 0;padding:14px;background:#eef4f8;border-radius:10px}
+#bank-mapping h3{scroll-margin-top:90px}
+#bank-mapping .row{gap:0 14px}
+#bank-mapping .map-confirm{display:flex;align-items:center;gap:12px}
+#bank-mapping .map-confirm input{width:20px;height:20px;flex:none;margin:0;accent-color:#006b60}

@@ -1,0 +1,8 @@
+Txn Date,Description,Transaction ID,Withdrawal Amt.,Deposit Amt.,Running Balance,Currency,Voucher No
+03/11/2026,Synthetic payment,DEMO-001,"11,800.00",,"-1,800.00",INR,PV-15
+04/11/2026,Synthetic receipt part one,DEMO-002,,"10,000.00","8,200.00",INR,RV-19
+05/11/2026,Synthetic receipt part two,DEMO-003,,"7,700.00","15,900.00",INR,RV-19
+06/11/2026,Synthetic instalment,DEMO-004,"2,000.00",,"13,900.00",INR,C-01
+08/11/2026,Synthetic fee,DEMO-005,35.40,,"13,864.60",INR,
+10/11/2026,Synthetic duplicate check,DEMO-006,125.00,,"13,739.60",INR,
+10/11/2026,Synthetic duplicate check,DEMO-006,125.00,,"13,614.60",INR,

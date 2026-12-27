@@ -87,6 +87,7 @@ ROUTES = {
     },
     "POST": {
         STAFF: (
+            "/api/bank/columns",
             "/api/bank/preview",
             "/api/bank/submit",
             "/api/bank/periods/preview",

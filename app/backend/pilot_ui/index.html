@@ -121,6 +121,12 @@
 <label>Statement CSV · Up to 2 MiB<input type="file" id="bank-file" accept=".csv" required></label>
 </div>
 <p class="meta">Use one INR ledger and the same month as the Day Book. Enter voucher numbers in voucher_refs when known. Separate combined payments with |.</p>
+<div class="row">
+<button type="button" id="bank-map" class="secondary">Map statement columns</button>
+<button type="button" id="bank-mapped-template" class="secondary">Download practice statement</button>
+</div>
+<p class="meta">For other CSV layouts, select a file and choose Map statement columns. The practice statement uses DD/MM/YYYY and Practice bank. Bank balances are 10,000.00 and 13,614.60. Book balances are 10,200.00 and 13,600.00.</p>
+<section id="bank-mapping" hidden></section>
 <div class="row"><button>Preview bank reconciliation</button>
 <button type="button" id="bank-sample" class="secondary">Try November bank statement</button>
 <button type="button" id="bank-balance-sample" class="secondary">Try with balances</button>

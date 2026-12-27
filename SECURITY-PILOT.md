@@ -65,9 +65,28 @@ Use synthetic records only. This compares monthly INR movements in **one named l
 4. A different assigned reviewer or administrator uses **Inspect reconciliation** in the review queue. The Day Book must be independently approved first. The bank approver may be the Day Book reviewer but cannot be its importer or the bank preparer. Record a note and request evidence, return for correction, reject or approve. Approval records review of the comparison. All unresolved exceptions stay visible.
 5. Under **Final decisions**, choose **Download bank report** on an approved comparison. Reopening, approval and export recheck the originals, parser and matching versions and the evidence fingerprint. Protect the downloaded CSV separately. It includes one line per source record, both file hashes, the review identifiers and a signed difference once per case. The first record carries the note and control totals. Import identifiers as text to preserve their formatting. User text is prefixed with an apostrophe. Blank unavailable amounts must never be treated as zero.
 
+### Map a statement export
+
+Use a synthetic INR statement from a single account with one header row, one transaction per physical line and separate withdrawal and deposit columns. Keep the CSV unedited for the review. This pilot uses a generic column mapper. No specific bank or production export format has been certified.
+
+1. Save the November 2026 practice Day Book. Choose **Download practice statement** or use [the synthetic export](sample_data/synthetic_statement_export_nov2026.csv). Select that file in the bank panel and choose **Map statement columns**.
+2. Choose `Practice bank` and `DD/MM/YYYY`. Check the suggestions against the original file. Withdrawal is column 4, deposit is column 5 and running balance is column 6. Verify the client and account independently. The ledger list includes non-bank accounts.
+3. Enter bank opening ₹10,000.00, bank closing ₹13,614.60, books opening ₹10,200.00 and books closing ₹13,600.00. Use digits with optional valid grouping commas and a minus sign for an overdraft. Omit the rupee symbol.
+4. Confirm the mapping and select **Preview bank reconciliation**. Check the seven transactions and four exceptions. The net movement difference should be ₹214.60 and the closing difference ₹14.60. Editing a setting clears the preview and requires confirmation again.
+5. Submit for independent review. Expand **Statement column mapping** to compare the selected columns and date convention with the original. Approved reports include the mapping, adapter version, ignored column count and fingerprints on the first CSV record. The original file is available under the client's original documents. Treat downloaded statements as untrusted data and import text fields as text.
+
+#### What the importer checks
+
+- Use a UTF-8 comma-separated file up to 2 MiB, with 4–64 unique non-empty headings and up to 10,000 transactions. The converted CSV has the same byte limit. Remove summary banners, footer totals and merged or multiline records at the export source. Excel workbooks and single signed amount columns are unsupported.
+- Select one explicit date format from `DD/MM/YYYY`, `DD-MM-YYYY` or `YYYY-MM-DD`. Every date must belong to the Day Book month. The importer accepts Indian and international digit grouping in quoted amounts such as `"1,23,456.78"` and `"123,456.78"`.
+- Supply a stable transaction ID. The importer never generates one from a row number. Map only explicit voucher headings such as `Voucher No` or `Voucher Refs`. Leave that field unmapped if the statement has only bank references or narration. An amount-only candidate still requires manual review.
+- Recognised currency and running balance columns must be used. Every mapped currency must be INR. Recognised account number columns must be non-empty and constant, and recognised ledger columns must agree with the selected ledger. Custom headings can escape these checks. Confirm ownership, currency and completeness manually. If running balances are present, provide all four independent controls. A statement without running balances supports movement comparison only.
+- The pilot encrypts the original bytes and settings separately and rechecks both on subsequent review, approval and export. Column inspection and preview create no documents. Changing the original or settings invalidates preview confirmation. A saved Day Book and statement pair has one immutable mapping. A conflicting mapping for the same pair is rejected. Check the choices before submitting.
+- Test with `python -m pytest -q tests/test_statement_import.py tests/test_statement_import_pilot.py` and `python -m tests.pilot_browser`.
+
 ### Statement format and matching rules
 
-Use **Download bank template** for the required column order. The reader accepts UTF-8 with an optional BOM, up to 2 MiB and 10,000 data rows. One invalid row rejects the statement. Bank-specific downloads need conversion to this format.
+Use **Download bank template** for the required column order. The reader accepts UTF-8 with an optional BOM, up to 2 MiB and 10,000 data rows. One invalid row rejects the statement. Use **Map statement columns** for supported exports with different headings.
 
 | Column | Requirement |
 | --- | --- |

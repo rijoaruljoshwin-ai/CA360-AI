@@ -11,6 +11,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from app.accounting import statement_import as adapter
 from app.accounting.bank import (
     BALANCE_VERSION,
     CONTROL_FIELDS,
@@ -37,17 +38,25 @@ def initialize(conn):
         engine_version INTEGER NOT NULL,
         fingerprint TEXT NOT NULL,
         UNIQUE(daybook_id, statement_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bank_import_settings(
+        review_id TEXT PRIMARY KEY REFERENCES bank_runs(review_id) ON DELETE RESTRICT,
+        storage_path TEXT NOT NULL, file_hash TEXT NOT NULL)""")
 
 
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _compute(conn, client_id, daybook_id, raw):
+def _compute(conn, client_id, daybook_id, raw, options=None):
     book = read_linked_document(daybook_id, client_id, conn)
     doc = db.get_document(daybook_id, conn=conn)
     try:
-        comparison = reconcile(raw, book)
+        if options is None:
+            comparison = reconcile(raw, book)
+        else:
+            normalized, mapping = adapter.convert(raw, book, options)
+            comparison = reconcile(normalized, book)
+            comparison["statement_import"] = mapping
     except StatementError as exc:
         raise HTTPException(400, str(exc)) from exc
     report = {
@@ -84,32 +93,68 @@ def _confirmation(request, result):
     return hmac.digest(request.app.state.preview_key, message.encode(), "sha256").hex()
 
 
-async def _input(request):
+async def _input(request, *, inspect_only=False):
     client_id, daybook_id = _parameters(request, ("client_id", "daybook_id"))
     await run_in_threadpool(_client, client_id)
-    if (
-        request.headers.getlist("content-type") != ["text/csv"]
-        or "content-encoding" in request.headers
-    ):
+    types = request.headers.getlist("content-type")
+    mapped = not inspect_only and types == [adapter.MEDIA]
+    if (not mapped and types != ["text/csv"]) or "content-encoding" in request.headers:
         raise HTTPException(415, "Send uncompressed CSV.")
+    limit = MAX_BYTES + (adapter.MAX_OPTIONS + 1 if mapped else 0)
     size = int(request.headers.get("content-length", 0))
-    if not 0 < size <= MAX_BYTES:
+    if not 0 < size <= limit:
         raise HTTPException(413, "Choose a non-empty CSV up to 2 MiB.")
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > MAX_BYTES:
+        if len(data) + len(chunk) > limit:
             raise HTTPException(413, "CSV exceeds 2 MiB.")
         data.extend(chunk)
     if len(data) != size:
         raise HTTPException(400, "Incomplete statement.")
-    return client_id, daybook_id, bytes(data)
+    raw = bytes(data)
+    options = None
+    if mapped:
+        # One bounded UTF-8 JSON line followed by unmodified CSV bytes. Keep
+        # client-specific settings out of URLs, logs and multipart temp files.
+        settings, separator, raw = raw.partition(b"\n")
+        if not separator or not raw:
+            raise HTTPException(400, "Missing mapping or statement.")
+        if len(raw) > MAX_BYTES:
+            raise HTTPException(413, "CSV exceeds 2 MiB.")
+        try:
+            options = adapter.decode_options(settings)
+        except StatementError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return client_id, daybook_id, raw, options
+
+
+def _columns(client_id, daybook_id, raw):
+    with db.transaction() as conn:
+        book = read_linked_document(daybook_id, client_id, conn)
+        if db.get_review(book["review_id"], conn=conn)["status"] == "REJECTED":
+            raise HTTPException(409, "Select a Day Book that has not been rejected.")
+    try:
+        return adapter.columns(raw, book)
+    except StatementError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/columns")
+async def columns(request: Request):
+    client_id, daybook_id, raw, _ = await _input(request, inspect_only=True)
+    return await run_in_threadpool(_columns, client_id, daybook_id, raw)
 
 
 @router.get("/sample")
-def sample(balances: bool = False):
-    selected = (
-        SAMPLE.with_name("synthetic_bank_balances_nov2026.csv") if balances else SAMPLE
-    )
+def sample(balances: bool = False, mapped: bool = False):
+    if balances and mapped:
+        raise HTTPException(400, "Select one practice format.")
+    if mapped:
+        selected = SAMPLE.with_name("synthetic_statement_export_nov2026.csv")
+    elif balances:
+        selected = SAMPLE.with_name("synthetic_bank_balances_nov2026.csv")
+    else:
+        selected = SAMPLE
     return Response(
         selected.read_bytes(),
         media_type="text/csv",
@@ -117,9 +162,9 @@ def sample(balances: bool = False):
     )
 
 
-def _preview(request, client_id, daybook_id, raw):
+def _preview(request, client_id, daybook_id, raw, options):
     with db.transaction() as conn:
-        result = _compute(conn, client_id, daybook_id, raw)
+        result = _compute(conn, client_id, daybook_id, raw, options)
     if result["daybook_status"] == "REJECTED":
         raise HTTPException(409, "Select a Day Book that has not been rejected.")
     return {**result, "preview_id": _confirmation(request, result)}
@@ -167,15 +212,15 @@ def _balance_note(balances):
     return " · Supplied balances agree. Verify source completeness."
 
 
-def _save(request, client_id, daybook_id, raw):
+def _save(request, client_id, daybook_id, raw, options):
     tokens = request.headers.getlist("x-ca360-preview")
     if len(tokens) != 1:
         raise HTTPException(409, "Preview the statement first.")
-    created = None
+    created = []
     try:
         with db.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            report = _compute(conn, client_id, daybook_id, raw)
+            report = _compute(conn, client_id, daybook_id, raw, options)
             if not hmac.compare_digest(
                 tokens[0].encode(), _confirmation(request, report).encode()
             ):
@@ -202,6 +247,7 @@ def _save(request, client_id, daybook_id, raw):
                             409,
                             "Existing reconciliation evidence differs. Check the saved run.",
                         )
+                    _read(conn, existing["review_id"], client_id)
                     return {
                         "review_id": existing["review_id"],
                         "statement_id": doc_id,
@@ -210,13 +256,15 @@ def _save(request, client_id, daybook_id, raw):
             else:
                 doc_id = "doc-" + uuid4().hex
                 name = f"Bank-{period}-{digest[:10]}.csv"
-                created = Path(_store_upload_safely(client_id, doc_id, name, raw))
-                _store(conn, doc_id, client_id, period, raw, digest, created)
+                created.append(Path(_store_upload_safely(client_id, doc_id, name, raw)))
+                _store(conn, doc_id, client_id, period, raw, digest, created[-1])
             rid = "rev-" + uuid4().hex
             summary = (
                 f"{report['bank_rows']} bank rows · {report['book_rows']} vouchers · "
                 f"{report['exceptions']} exceptions in transaction matching"
             )
+            if options is not None:
+                summary += " · Mapped CSV. Verify the column choices and INR ledger."
             summary += _balance_note(report.get("balances"))
             db.create_review(
                 {
@@ -240,6 +288,19 @@ def _save(request, client_id, daybook_id, raw):
                             VALUES(?,?,?,?,?)""",
                 (rid, daybook_id, doc_id, report["version"], report["fingerprint"]),
             )
+            if options is not None:
+                settings = adapter.encode_options(options)
+                created.append(
+                    Path(
+                        _store_upload_safely(
+                            client_id, rid, "statement-mapping.json", settings
+                        )
+                    )
+                )
+                conn.execute(
+                    "INSERT INTO bank_import_settings(review_id, storage_path, file_hash) VALUES(?,?,?)",
+                    (rid, str(created[-1]), _digest(settings)),
+                )
             db.add_audit_log(
                 client_id,
                 actor(),
@@ -251,8 +312,8 @@ def _save(request, client_id, daybook_id, raw):
             )
         return {"review_id": rid, "statement_id": doc_id, "reused": False}
     except Exception:
-        if created is not None:
-            created.unlink(missing_ok=True)
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
         raise
 
 
@@ -286,7 +347,21 @@ def _read(conn, rid, client_id):
         or doc["doc_type"] != "bank_reconciliation_csv"
     ):
         raise HTTPException(409, "Check the original statement.")
-    result = _compute(conn, client_id, link["daybook_id"], verified_original(doc))
+    settings = conn.execute(
+        "SELECT storage_path,file_hash FROM bank_import_settings WHERE review_id=?",
+        (rid,),
+    ).fetchone()
+    options = None
+    if settings:
+        try:
+            options = adapter.decode_options(verified_original(dict(settings)))
+        except StatementError as exc:
+            raise HTTPException(
+                409, "Stored statement mapping is unavailable."
+            ) from exc
+    result = _compute(
+        conn, client_id, link["daybook_id"], verified_original(doc), options
+    )
     if (
         result["version"] != link["engine_version"]
         or result["period"] != link["period"]
@@ -366,6 +441,27 @@ def report_csv(run):
             *(key + "_inr_once" for key in BALANCE_TOTALS),
         ]
         extra_totals = tuple(balances[key] for key in BALANCE_TOTALS)
+    mapping = run.get("statement_import")
+    mapping_once = ()
+    if mapping:
+        extra_fields.extend(
+            [
+                "mapping_version_once",
+                "date_format_once",
+                "column_mapping_once",
+                "ignored_columns_once",
+                "mapping_sha256_once",
+                "normalized_sha256_once",
+            ]
+        )
+        mapping_once = (
+            mapping["version"],
+            _cell(mapping["date_format"]),
+            _cell(json.dumps(mapping["columns"], ensure_ascii=False, sort_keys=True)),
+            mapping["ignored_columns"],
+            mapping["mapping_sha256"],
+            mapping["normalized_sha256"],
+        )
     blank_totals = (None,) * len(extra_totals)
     output = io.StringIO(newline="")
     writer = csv.writer(output, quoting=csv.QUOTE_ALL)
@@ -457,9 +553,11 @@ def report_csv(run):
                         "|".join(map(str, row.get("lines", []))),
                         row["amount"],
                         *extra,
+                        *mapping_once,
                     ]
                 )
                 extra_totals = blank_totals
+                mapping_once = (None,) * len(mapping_once)
                 delta = None
                 summary = (None, None, None, None)
     return output.getvalue().encode("utf-8-sig")

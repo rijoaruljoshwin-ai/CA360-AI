@@ -496,6 +496,79 @@ def exercise_periods(staff, reviewer, other):
     expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
 
 
+def exercise_statement_mapping(staff, reviewer):
+    raw = SAMPLES / "synthetic_statement_export_nov2026.csv"
+    panel = staff.locator("#bank-results")
+    panel.get_by_role("button", name="Close reconciliation").click()
+    with staff.expect_download() as template:
+        staff.get_by_role("button", name="Download practice statement").click()
+    assert template.value.path().read_bytes() == raw.read_bytes()
+    book = staff.locator("#bank-book option").filter(has_text="2026-11")
+    staff.locator("#bank-book").select_option(book.get_attribute("value"))
+    staff.locator("#bank-file").set_input_files(raw)
+    staff.get_by_role("button", name="Map statement columns").click()
+    fields = staff.locator("#bank-mapping")
+    expect(fields).to_contain_text("7 statement rows")
+    expect(fields.locator("[name=map_debit]")).to_have_value("3")
+    expect(fields.locator("[name=map_credit]")).to_have_value("4")
+    fields.locator("[name=map_ledger]").select_option("Practice bank")
+    fields.locator("[name=map_format]").select_option("DD/MM/YYYY")
+    for name, value in [("bank_opening","10,000"), ("bank_closing","13614.60"),
+                        ("books_opening","10200"), ("books_closing","13600")]:
+        fields.locator(f"[name=map_{name}]").fill(value)
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    confirm = fields.get_by_role("checkbox")
+    confirm.check()
+    preview = staff.get_by_role("button", name="Preview bank reconciliation")
+    preview.click()
+    expect(panel).to_contain_text("Statement column mapping")
+    expect(panel).to_contain_text("Debit / withdrawal ← 4 · Withdrawal Amt.")
+    expect(panel).to_contain_text("₹14.60")
+    expect(panel).not_to_contain_text("Synthetic fee")
+    fields.locator("[name=map_bank_closing]").fill("13614.61")
+    expect(panel).to_be_empty()
+    expect(confirm).not_to_be_checked()
+    confirm.check()
+    preview.click()
+    expect(staff.locator("#status")).to_contain_text("closing balance")
+    fields.locator("[name=map_bank_closing]").fill("13614.60")
+    confirm.check()
+    preview.click()
+    panel.get_by_role("button", name="Submit bank reconciliation").click()
+    expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
+    expect(fields).to_be_empty()
+    expect(staff.locator("#bank-file")).to_have_value("")
+    reviewer.locator("#refresh").click()
+    expect(reviewer.locator("#refresh")).to_be_enabled()
+    reviewer.locator("#filter").select_option("open")
+    card = reviewer.locator("#reviews article").filter(has_text="Mapped CSV")
+    card.get_by_role("button", name="Inspect reconciliation").click()
+    evidence = reviewer.locator("#bank-results")
+    expect(evidence).to_contain_text("Statement column mapping · DD/MM/YYYY")
+    expect(evidence).to_contain_text("Credit / deposit ← 5 · Deposit Amt.")
+    evidence.get_by_role("button", name="Close reconciliation").click()
+    card.locator("select").select_option("APPROVE_DRAFT")
+    card.locator("textarea").fill("Checked debit and credit columns against the practice CSV.")
+    card.get_by_role("button", name="Record decision").click()
+    expect(card).to_have_count(0)
+    reviewer.locator("#filter").select_option("closed")
+    with reviewer.expect_download() as report:
+        card.get_by_role("button", name="Download bank report").click()
+    with report.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 10 and "Withdrawal Amt." in rows[0]["column_mapping_once"]
+    assert sum(bool(row["mapping_sha256_once"]) for row in rows) == 1
+    staff.locator("#refresh").click()
+    expect(staff.locator("#refresh")).to_be_enabled()
+    staff.locator("#filter").select_option("closed")
+    staff.get_by_role("button", name="Inspect cross-month evidence").click()
+    expect(staff.locator("#period-results")).to_contain_text("APPROVED")
+    staff.get_by_role("button", name="Inspect Day Book").first.click()
+    expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
+    staff.locator("#reviews article").filter(has_text="Mapped CSV").get_by_role("button", name="Inspect reconciliation").click()
+    expect(panel).to_contain_text("Statement column mapping")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -625,6 +698,7 @@ def main():
                 exercise_bank(staff, reviewer, other)
                 exercise_balance_checks(staff, reviewer)
                 exercise_periods(staff, reviewer, other)
+                exercise_statement_mapping(staff, reviewer)
                 exercise_financial(staff, reviewer)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
@@ -697,7 +771,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: mapped statement review, cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

@@ -9,6 +9,116 @@ const bankDesk = (() => {
     duplicate:"Possible duplicate", candidate:"Possible match", ambiguous:"Ambiguous",
     conflict:"Conflict", book_review:"Check Day Book", bank_only:"Bank only", books_only:"Books only"
   };
+  const mappedType = "application/vnd.ca360.statement";
+  const mapper = $("bank-mapping");
+  const labelsForColumns = {
+    transaction_id:"Transaction ID",date:"Posting date",debit:"Debit / withdrawal",credit:"Credit / deposit",
+    running_balance:"Running balance",currency:"Currency",voucher_refs:"Tally voucher numbers"
+  };
+  let mapping = null;
+  function forgetMapping() {
+    mapper.replaceChildren();
+    mapper.hidden = true;
+    mapping = null;
+  }
+  function mapFields(info) {
+    const title = node("h3","Check statement columns");
+    title.tabIndex = -1;
+    const choices = node("div",null,"row");
+    const ledger = field(choices,"Bank ledger from Tally","select","map_ledger");
+    ledger.add(new Option("Choose the exact ledger",""));
+    for (const name of info.ledgers) ledger.add(new Option(name,name));
+    const format = field(choices,"Statement date format","select","map_format");
+    format.add(new Option("Choose the printed format",""));
+    for (const fmt of ["DD/MM/YYYY","DD-MM-YYYY","YYYY-MM-DD"]) format.add(new Option(fmt,fmt));
+    ledger.required = format.required = true;
+    const columns = {};
+    for (const [key,label] of Object.entries(labelsForColumns)) {
+      const column = field(choices,label,"select","map_" + key);
+      column.required = !["running_balance","currency","voucher_refs"].includes(key);
+      column.add(new Option(column.required ? "Choose a column" : "Not supplied",""));
+      info.columns.forEach((name,index) => column.add(new Option((index+1) + " · " + name,String(index))));
+      if (info.suggestions[key] !== undefined) column.value = String(info.suggestions[key]);
+      columns[key] = column;
+    }
+    const balances = node("div",null,"row"), controls = {};
+    for (const [key,label] of Object.entries({bank_opening:"Bank opening",bank_closing:"Bank closing",
+        books_opening:"Books opening",books_closing:"Books closing"})) {
+      const input = field(balances,label + " (INR)","input","map_" + key);
+      input.maxLength = 40;
+      input.autocomplete = "off";
+      controls[key] = input;
+    }
+    function balanceMode() {
+      balances.hidden = columns.running_balance.value === "";
+      for (const input of Object.values(controls)) input.required = !balances.hidden;
+    }
+    columns.running_balance.onchange = balanceMode;
+    balanceMode();
+    const confirm = node("label",null,"map-confirm");
+    const check = node("input");
+    check.type = "checkbox";
+    check.required = true;
+    confirm.append(check,node("span","I checked the client, INR account, ledger, date format and column choices against the original."));
+    const cancel = node("button","Use CA360 template instead","secondary");
+    cancel.type = "button";
+    cancel.onclick = () => {
+      forgetMapping();
+      discard();
+      file.focus();
+      message("Mapping removed. Choose a CA360 template CSV.");
+    };
+    mapper.replaceChildren(title,node("p",info.period + " · " + info.row_count + " statement rows · " +
+      "Check all suggestions. Use only explicit Tally voucher numbers. Never use narration or a cheque number as a voucher reference.","meta"),
+      choices,balances,confirm,cancel);
+    mapper.hidden = false;
+    mapping = {info,ledger,format,columns,controls,check};
+    title.focus({preventScroll:true});
+    title.scrollIntoView({block:"start"});
+  }
+  function mappedSource(raw) {
+    const {info,ledger,format,columns,controls,check} = mapping;
+    if (!check.checked) throw new Error("Confirm the statement and column choices.");
+    const spec = {source_sha256:info.source_sha256,version:info.version,currency:"INR",
+      ledger:ledger.value,date_format:format.value,columns:{},balances:{}};
+    for (const [key,select] of Object.entries(columns))
+      if (select.value !== "") spec.columns[key] = Number(select.value);
+    if (spec.columns.running_balance !== undefined)
+      for (const [key,input] of Object.entries(controls)) spec.balances[key] = input.value.trim();
+    return new Blob([JSON.stringify(spec),"\n",raw],{type:mappedType});
+  }
+  $("bank-map").onclick = () => run(async () => {
+    discard();
+    forgetMapping();
+    const current = revision, raw = file.files[0];
+    const client_id = $("client").value, daybook_id = book.value;
+    if (!daybook_id) throw new Error("Choose a saved Day Book first.");
+    if (!raw || !raw.size || raw.size > 2*1024*1024 || !raw.name.toLowerCase().endsWith(".csv"))
+      throw new Error("Select a non-empty CSV up to 2 MiB.");
+    const info = await api("bank/columns?" + new URLSearchParams({client_id,daybook_id}),raw,false,null,"text/csv");
+    if (current !== revision || client_id !== $("client").value || daybook_id !== book.value || file.files[0] !== raw)
+      return "Selection changed.";
+    mapFields(info);
+    return "Review the column choices. Nothing saved.";
+  });
+  $("bank-mapped-template").onclick = () => run(async () => {
+    saveDownload(await api("bank/sample?mapped=true",undefined,true),"synthetic_statement_export_nov2026.csv");
+    return "Practice statement ready.";
+  });
+  function mappingProof(info) {
+    const proof = node("details",null,"bank-proof");
+    proof.open = true;
+    proof.append(node("summary","Statement column mapping · " + info.date_format),
+      node("p","Verify the INR ledger and the debit and credit columns. Unused columns · " + info.ignored_columns,"meta"));
+    for (const [key,column] of Object.entries(info.columns)) {
+      proof.append(node("p",labelsForColumns[key] + " ← " + column.index + " · " + column.heading));
+    }
+    if (!info.columns.currency) proof.append(node("p","INR confirmed by preparer. No currency column.","financial-warning"));
+    if (!info.columns.voucher_refs) proof.append(node("p","No voucher references. Amount-only candidates need manual verification.","financial-warning"));
+    proof.append(node("p","Mapping v" + info.version + " · SHA-256 " + info.mapping_sha256 +
+      "\nConverted CSV SHA-256 " + info.normalized_sha256,"meta"));
+    return proof;
+  }
   let revision = 0;
   function discard() {
     revision++;
@@ -16,6 +126,7 @@ const bankDesk = (() => {
   }
   function reset() {
     discard();
+    forgetMapping();
     form.reset();
     book.replaceChildren();
     panel.open = false;
@@ -229,6 +340,7 @@ const bankDesk = (() => {
     results.replaceChildren(heading);
     results.append(node("p",data.client_name + " · " + (source ? "Preview" : words(data.status)) +
       " · " + data.bank_rows + " statement rows · " + data.book_rows + " vouchers","meta"));
+    if (data.statement_import) results.append(mappingProof(data.statement_import));
     if (data.balances) showBalances(data);
     else showMovements(data);
     if (data.exceptions) {
@@ -285,7 +397,7 @@ const bankDesk = (() => {
           throw new Error("Select the correct sources and preview again.");
         }
         const saved = await api("bank/submit?" + new URLSearchParams({client_id:data.client_id,daybook_id:data.daybook_id}),
-          source,false,data.preview_id,"text/csv");
+          source,false,data.preview_id,data.statement_import ? mappedType : "text/csv");
         $("filter").value = saved.reused ? "all" : "open";
         await refresh();
         focusCard(saved.review_id);
@@ -296,6 +408,7 @@ const bankDesk = (() => {
     const clear = node("button",source ? "Discard bank preview" : "Close reconciliation","secondary");
     clear.onclick = () => {
       discard();
+      forgetMapping();
       file.value = "";
       if (source) panel.querySelector("summary").focus();
       else {
@@ -314,17 +427,22 @@ const bankDesk = (() => {
     const current = revision;
     const client_id = $("client").value, daybook_id = book.value;
     if (!daybook_id) throw new Error("Choose a saved Day Book first.");
-    if (samplePath) file.value = "";
+    if (samplePath) { forgetMapping(); file.value = ""; }
     const raw = samplePath ? await api(samplePath,undefined,true) : file.files[0];
     if (revision !== current) return "Selection changed.";
     if (!raw || !raw.size || raw.size > 2 * 1024 * 1024 || (!samplePath && !raw.name.toLowerCase().endsWith(".csv")))
       throw new Error("Select a non-empty CSV up to 2 MiB.");
-    const result = await api("bank/preview?" + new URLSearchParams({client_id,daybook_id}),raw,false,null,"text/csv");
+    const source = mapping ? mappedSource(raw) : raw;
+    const result = await api("bank/preview?" + new URLSearchParams({client_id,daybook_id}),source,false,null,mapping ? mappedType : "text/csv");
     if (revision !== current || client_id !== $("client").value || daybook_id !== book.value) return "Selection changed.";
-    show(result,raw);
+    show(result,source);
     return "Bank preview ready. Nothing saved.";
   }
-  form.oninput = discard;
+  form.oninput = event => {
+    discard();
+    if (event.target === file || event.target === book) forgetMapping();
+    else if (mapping && event.target !== mapping.check) mapping.check.checked = false;
+  };
   form.onsubmit = event => { event.preventDefault(); run(() => preview()); };
   for (const [prefix,path,filename] of [
     ["bank","bank/sample","synthetic_bank_nov2026.csv"],
