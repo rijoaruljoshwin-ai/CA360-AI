@@ -129,6 +129,36 @@ const periodDesk = (() => {
     };
     return card;
   }
+  function addMovementControls(bridge,report) {
+    const options = node("div",null,"row");
+    const detail = node("div");
+    for (const month of report.months) {
+      const explain = node("button","Explain " + month.period,"secondary");
+      explain.type = "button";
+      explain.onclick = () => run(async () => {
+        detail.replaceChildren();
+        const current = version;
+        const evidence = await bankDesk.movement(report,month);
+        if (version !== current || !results.contains(bridge) || report.client_id !== $("client").value)
+          return "Selection changed.";
+        const close = node("button","Close monthly explanation","secondary");
+        close.onclick = () => {
+          detail.replaceChildren();
+          explain.focus();
+          message("Monthly explanation closed.");
+        };
+        detail.append(evidence,close);
+        if (bridge.open) {
+          const heading = evidence.querySelector("h4");
+          heading.focus({preventScroll:true});
+          heading.scrollIntoView({block:"start"});
+        }
+        return "Rechecked " + month.period + " against the saved monthly comparison.";
+      });
+      options.append(explain);
+    }
+    bridge.append(options,detail);
+  }
   function show(report,selection) {
     const heading = node("h3",report.ledger + " · " + report.months[0].period + " to " + report.months.at(-1).period);
     heading.tabIndex = -1;
@@ -148,6 +178,7 @@ const periodDesk = (() => {
     bridge.append(node("summary","Closing difference · " + financialAmount(b.closing) + " (bank less books)"),
       node("p","Opening difference " + financialAmount(b.opening) + "\nMovement difference " + financialAmount(b.movements) +
         "\nNet gaps between months " + financialAmount(b.net_gaps) + "\nClosing difference " + financialAmount(b.closing)));
+    addMovementControls(bridge,report);
     results.append(bridge);
     const age = node("details",null,"bank-proof bank-balances");
     age.append(node("summary","Ageing of original outstanding amounts"));

@@ -361,6 +361,59 @@ def exercise_periods(staff, reviewer, other):
     expect(panel.locator(".bank-case")).to_have_count(4)
     assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
     expect(panel).to_contain_text("Closing difference · ₹14.60")
+    gap = panel.locator("summary").filter(has_text="Closing difference")
+    gap.click()
+    december = panel.get_by_role("button", name="Explain 2026-12")
+    december.click()
+    movement = panel.locator(".monthly-evidence")
+    expect(movement.get_by_role("heading", name="2026-12 · Bank less books")).to_be_focused()
+    expect(movement).to_contain_text("Opening gap ₹14.60 → Closing gap ₹4,914.60")
+    expect(movement).to_contain_text("Positive differences ₹7,400.00")
+    expect(movement).to_contain_text("Negative differences −₹2,500.00")
+    expect(movement).to_contain_text("Net movement ₹4,900.00")
+    expect(movement.locator(".bank-case")).to_have_count(4)
+    largest = movement.locator(".bank-case").first
+    expect(largest).to_contain_text("Case 4")
+    expect(largest).to_contain_text("CH-101")
+    largest.locator("summary").click()
+    expect(largest).to_contain_text("Voucher 3 · Ledger line 2")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    panel.get_by_role("button", name="Explain 2027-01").click()
+    expect(movement).to_contain_text("Net movement −₹4,900.00")
+    expect(movement).not_to_contain_text("Case 4")
+    first = movement.locator(".bank-case").first
+    first.locator("summary").click()
+    expect(first).to_contain_text("JAN-01")
+    expect(first).to_contain_text("CSV row 2")
+    expect(first).to_contain_text("Running balance ₹6,914.60")
+
+    # Even a plausible replacement report must be rejected if it is for the
+    # wrong saved evidence or no longer adds up. Hide the previous result too.
+    for corrupt in ("fingerprint", "amount", "offsets", "repeated_row"):
+        def alter(route, corrupt=corrupt):
+            original = route.fetch()
+            data = original.json()
+            if corrupt == "fingerprint":
+                data["fingerprint"] = "0" * 64
+            elif corrupt == "offsets":
+                matched = data["cases"][1]
+                matched["bank"][0]["amount"] = matched["books"][0]["amount"] = "-999.99"
+            elif corrupt == "repeated_row":
+                data["cases"][1]["bank"][0]["row"] = data["cases"][0]["bank"][0]["row"]
+            else:
+                data["cases"][0]["bank"][0]["amount"] = "-500.01"
+            route.fulfill(response=original, json=data)
+
+        staff.route("**/api/bank/runs/*", alter, times=1)
+        december.click()
+        expect(staff.locator("#status")).to_contain_text("Monthly evidence changed")
+        expect(movement).to_have_count(0)
+    december.click()
+    expect(movement).to_contain_text("Net movement ₹4,900.00")
+    panel.get_by_role("button", name="Close monthly explanation").click()
+    expect(december).to_be_focused()
+    expect(movement).to_have_count(0)
+    gap.click()
     panel.get_by_text("Ageing of original outstanding amounts", exact=True).click()
     expect(panel.locator("table")).to_contain_text("₹7,400.00")
     assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -386,6 +439,11 @@ def exercise_periods(staff, reviewer, other):
     card.get_by_role("button", name="Inspect cross-month evidence").click()
     proof = reviewer.locator("#period-results")
     expect(proof).to_contain_text("Cheque 000322")
+    proof.locator("summary").filter(has_text="Closing difference").click()
+    proof.get_by_role("button", name="Explain 2026-11").click()
+    breakdown = proof.locator(".monthly-evidence")
+    expect(breakdown).to_contain_text("Net movement ₹214.60")
+    expect(breakdown.locator(".bank-case").filter(has_text="Possible duplicate")).to_have_count(2)
     proof.locator(".bank-case").filter(has_text="R-221").locator("summary").click()
     expect(proof).to_contain_text("Remaining if confirmed · ₹700.00")
     proof.get_by_role("button", name="Close cross-month evidence").click()
@@ -429,6 +487,9 @@ def exercise_periods(staff, reviewer, other):
     staff.locator("#filter").select_option("closed")
     staff.get_by_role("button", name="Inspect cross-month evidence").click()
     expect(panel).to_contain_text("APPROVED")
+    panel.locator("summary").filter(has_text="Closing difference").click()
+    panel.get_by_role("button", name="Explain 2027-01").click()
+    expect(panel.locator(".monthly-evidence")).to_contain_text("Closing gap ₹14.60")
     staff.get_by_role("button", name="Inspect reconciliation").first.click()
     expect(staff.locator("#bank-results")).to_contain_text("APPROVED")
     staff.get_by_role("button", name="Inspect Day Book").first.click()

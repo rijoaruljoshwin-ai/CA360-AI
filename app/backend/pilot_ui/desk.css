@@ -86,3 +86,6 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .bank-status.pending-check{background:#e2eefc;color:#234a7d}
 @media(max-width:600px){.period-choice{grid-template-columns:22px minmax(0,1fr);gap:6px 12px}.period-choice span{grid-column:2}}
 .period-ok{color:#075d54;font-weight:600}
+.monthly-evidence{border-top:1px solid #d6e0e8;margin-top:16px;font-variant-numeric:tabular-nums}
+.monthly-evidence>h4{scroll-margin-top:96px;margin:14px 0 6px}
+.monthly-evidence p{margin:8px 0}

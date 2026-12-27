@@ -119,7 +119,8 @@ Use **Outstanding cheques and cross-month payments** in the authenticated pilot.
 1. Open **Practice with two months** and download the XML and CSV for each practice month. The same synthetic files are available here for [December vouchers](sample_data/synthetic_daybook_dec2026.xml), [December bank statement](sample_data/synthetic_bank_balances_dec2026.csv), [January vouchers](sample_data/synthetic_daybook_jan2027.xml) and [January bank statement](sample_data/synthetic_bank_balances_jan2027.csv).
 2. Choose December 2026 in the Day Book panel. Import its XML and submit its CSV against that saved import. Repeat for January 2027. An independent reviewer must inspect and approve each Day Book before approving its monthly comparison.
 3. Refresh the desk, select the two reports and choose **Compare selected months**. The preview rechecks the originals and leaves all items unchanged. Add the November 2026 balance example above to see another payment of ₹500 against voucher `C-01`.
-4. Inspect each item. **Cheques only** filters by explicit instrument information. Search for `000321` and expand it to compare the voucher number, ledger line and statement row. Filter by age to check older vouchers. The full review includes items hidden by these filters.
+4. Open **Closing difference** and choose **Explain 2026-12**. The desk retrieves the selected monthly review again and checks its evidence fingerprint. It recomputes bank and book movements separately in paise, checks every case difference and shows exceptions in descending order of absolute difference. Expand a case to find its original CSV rows and voucher lines. Choose another month to replace the explanation.
+5. Inspect each item. **Cheques only** filters by explicit instrument information. Search for `000321` and expand it to compare the voucher number, ledger line and statement row. Filter by age to check older vouchers. The full review includes items hidden by these filters.
 
 | December item | Original signed outstanding | January evidence | Interpretation at 31 January 2027 |
 | --- | ---: | --- | --- |
@@ -127,7 +128,7 @@ Use **Outstanding cheques and cross-month payments** in the authenticated pilot.
 | Payment CH-102, cheque 000322 | −₹1,200 | No later voucher reference | Open, 31 days since posting |
 | Receipt R-221 | ₹2,000 | JAN-02, CSV row 3 | ₹700 remains if the proposed ₹1,300 allocation is confirmed. |
 
-The December opening gap was ₹14.60. December movements added ₹4,900 and January movements reduced the gap by ₹4,900. Both opening balances continue from the preceding month. The January closing gap is ₹14.60. The December payment against the earlier `C-01` remains in that month's statement even if November is outside the selected range.
+The opening difference was ₹14.60. In December the two book-only payments increased it by ₹7,400. The unmatched bank payment and part-received voucher reduced it by ₹2,500. December closed at ₹4,914.60. In January, a ₹6,200 debit and ₹1,300 credit reduced the difference by ₹4,900, bringing it back to ₹14.60. The arithmetic explains the movement while the individual allocations still need review. The December payment against the earlier `C-01` remains in that month's statement even if November is outside the selected range.
 
 #### What the review establishes
 

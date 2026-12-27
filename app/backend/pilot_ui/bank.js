@@ -96,6 +96,77 @@ const bankDesk = (() => {
     };
     return entry;
   }
+  // Reopen one independently approved monthly source. The range review can have
+  // multiple versions of a month available, so date or ledger alone is insufficient.
+  async function movement(report,month) {
+    const data = await api(route(month.review_id));
+    const b = data.balances;
+    const mismatch = "Monthly evidence changed. Refresh the comparison before inspecting it.";
+    if (data.client_id !== report.client_id || data.ledger !== report.ledger ||
+        data.version !== 2 || data.status !== "APPROVED" || data.daybook_status !== "APPROVED" ||
+        b?.status !== "consistent" || data.difference !== month.movement_difference ||
+        ["period","review_id","statement_id","daybook_id","fingerprint","exceptions"].some(k => data[k] !== month[k]) ||
+        ["bank_opening","books_opening","bank_closing","books_closing"].some(k => b[k] !== month[k]))
+      throw new Error(mismatch);
+
+    function paise(value) {
+      if (typeof value !== "string" || !/^-?\d+\.\d{2}$/.test(value)) throw new Error(mismatch);
+      return BigInt(value.replace(".",""));
+    }
+    let positive = 0n, negative = 0n, bankNet = 0n, bookNet = 0n;
+    const bankRows = new Set(), bookRows = new Set();
+    const affected = [];
+    function sum(rows,seen) {
+      let amount = 0n;
+      for (const r of rows) {
+        if (!Number.isSafeInteger(r.row) || r.row < 1 || seen.has(r.row)) throw new Error(mismatch);
+        seen.add(r.row);
+        amount += paise(r.amount);
+      }
+      return amount;
+    }
+    for (const [index,item] of data.cases.entries()) {
+      const statement = sum(item.bank,bankRows), books = sum(item.books,bookRows);
+      bankNet += statement;
+      bookNet += books;
+      const delta = statement - books;
+      if (delta !== paise(item.difference)) throw new Error(mismatch);
+      if (delta > 0n) positive += delta;
+      if (delta < 0n) negative += delta;
+      if (delta !== 0n || !["matched","split"].includes(item.status))
+        affected.push({item,number:index + 1,size:delta < 0n ? -delta : delta});
+    }
+    if (bankRows.size !== month.bank_rows || bookRows.size !== month.book_rows ||
+        bankNet !== paise(data.bank_net) || bookNet !== paise(data.books_net) ||
+        paise(b.bank_opening) + bankNet !== paise(b.bank_closing) ||
+        paise(b.books_opening) + bookNet !== paise(b.books_closing) ||
+        positive !== paise(b.positive_case_total) || negative !== paise(b.negative_case_total) ||
+        positive + negative !== paise(data.difference) || affected.length !== data.exceptions ||
+        paise(b.bank_opening) - paise(b.books_opening) !== paise(b.opening_difference) ||
+        paise(b.bank_closing) - paise(b.books_closing) !== paise(b.closing_difference) ||
+        paise(b.opening_difference) + positive + negative !== paise(b.closing_difference))
+      throw new Error(mismatch);
+    affected.sort((a,b) => a.size === b.size ? a.number - b.number : a.size > b.size ? -1 : 1);
+
+    const evidence = node("section",null,"monthly-evidence");
+    const title = node("h4",month.period + " · Bank less books");
+    title.tabIndex = -1;
+    evidence.append(title,
+      node("p","Opening gap " + financialAmount(b.opening_difference) + " → Closing gap " + financialAmount(b.closing_difference)),
+      node("p","Bank movement " + financialAmount(data.bank_net) + " · Book movement " + financialAmount(data.books_net)),
+      node("p","Positive differences " + financialAmount(b.positive_case_total) +
+        "\nNegative differences " + financialAmount(b.negative_case_total) +
+        "\nNet movement " + financialAmount(data.difference)));
+    evidence.append(node("p","Each difference is the signed bank amount less the signed book amount. " +
+      "Exceptions appear largest first, including possible duplicates and zero differences. No proposed settlement is deducted.","meta"));
+    financialPages(evidence,affected,({item,number}) => {
+      const entry = resultCase(item);
+      entry.querySelector("summary").prepend(node("span","Case " + number));
+      return entry;
+    },"No transaction exceptions. Check any opening gap against prior records.");
+    evidence.append(node("p","Monthly review " + data.review_id + "\nEvidence SHA-256 " + data.fingerprint,"meta"));
+    return evidence;
+  }
   function showBalances(data) {
     const b = data.balances;
     const section = node("section",null,"bank-balances");
@@ -265,5 +336,5 @@ const bankDesk = (() => {
       return "Bank template ready.";
     });
   }
-  return {reset,populate,addReview};
+  return {reset,populate,addReview,movement};
 })();
