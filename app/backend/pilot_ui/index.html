@@ -47,6 +47,23 @@
 <button>Find guidance</button></form>
 <div id="guidance" aria-live="polite"></div>
 </details>
+<details id="research-panel">
+<summary>Regulatory research · Find official evidence</summary>
+<p class="meta">Search curated official-source passages. Do not enter client identifiers or confidential information. A financial year requests research leads only, not proof of legal applicability.</p>
+<form id="research">
+<label>Research question<input name="question" maxlength="300" required autocomplete="off" placeholder="TDS certificate mismatch tax credit"></label>
+<div class="row">
+<label>Financial year (optional)<input name="financial_year" maxlength="7" pattern="20[0-9]{2}-[0-9]{2}" placeholder="2026-27"></label>
+<label>Category<select name="category"><option value="">All categories</option><option>GST</option><option>Income tax</option><option>Company law</option><option>Accounting</option><option>Auditing</option></select></label>
+</div><button>Search official references</button></form>
+<div id="research-results" aria-live="polite"></div>
+</details>
+<details id="practice">
+<summary>Practice cases · Synthetic accounting workflows</summary>
+<p class="meta">Illustrative comparisons in INR, not client records or certified tax conclusions.</p>
+<button id="load-cases" type="button">Load practice cases</button>
+<div id="cases" aria-live="polite"></div>
+</details>
 <details id="notices">
 <summary>Income Tax Department · CBDT notices</summary>
 <p class="meta">Selected numbered notifications from the first news page. Dates show portal posting, not legal effect. Confirm details in the original publication.</p>

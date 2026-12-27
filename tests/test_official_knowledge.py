@@ -67,9 +67,9 @@ class KnowledgeTests(unittest.TestCase):
 
     def test_catalog(self):
         c = catalog()
-        self.assertEqual(len(c['topics']), 37)
-        self.assertEqual(c['training_examples'], 212)
-        self.assertEqual(c['source_urls'], 31)
+        self.assertEqual(len(c['topics']), 43)
+        self.assertEqual(c['training_examples'], 248)
+        self.assertEqual(c['source_urls'], 36)
         self.assertEqual(len({t['category'] for t in c['topics']}), 5)
         self.assertTrue(answer('What is Income Tax Act 2025')['effective_note'])
 

@@ -25,6 +25,9 @@ function clearRows() {
   $("members").replaceChildren();
   $("ask").reset();
   $("guidance").replaceChildren();
+  $("research").reset();
+  $("research-results").replaceChildren();
+  $("cases").replaceChildren();
   reviews = []; findings = [];
   for (const id of ["reviews","findings","events","documents"]) $(id).replaceChildren();
   const month = $("compare").elements.period.value;
@@ -46,6 +49,8 @@ function lock() {
   $("press-checked").textContent = "";
   pressRows = [];
   $("reference").open = false;
+  $("research-panel").open = false;
+  $("practice").open = false;
   $("coverage").textContent = "";
   $("topic-choice").replaceChildren(new Option("Choose a topic", ""));
   $("compare").reset();
@@ -382,6 +387,67 @@ $("ask").onsubmit = event => {
   });
 };
 $("ask").oninput = () => $("guidance").replaceChildren();
+
+function sourceLink(source) {
+  const link = node("a", source.label);
+  link.href = source.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+function researchValues() {
+  return Object.fromEntries(new FormData($("research")));
+}
+$("research").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const panel = $("research-results");
+    panel.replaceChildren();
+    // run() disables select controls; read their value explicitly.
+    const values = researchValues();
+    values.category = $("research").elements.category.value;
+    const snapshot = JSON.stringify(values);
+    const result = await api("reference/research", {
+      question:values.question, period:values.financial_year || null, category:values.category || null
+    });
+    const current = researchValues();
+    current.category = $("research").elements.category.value;
+    if (JSON.stringify(current) !== snapshot) return "Search again for the edited question.";
+    panel.append(node("h3", result.mode === "grounded" ? "Source-grounded answer" :
+      result.mode === "research_only" ? "Research leads — not a conclusion" : "No answer"));
+    if (result.answer) panel.append(node("p", result.answer));
+    panel.append(node("p", result.note, "meta"));
+    for (const item of result.evidence) {
+      const card = node("article");
+      card.append(node("h3", item.title));
+      if (!result.answer) card.append(node("p", item.passage));
+      if (item.effective_note) card.append(node("p", item.effective_note, "meta"));
+      card.append(sourceLink(item.source), node("p", item.source.kind + " · Checked " + item.source.checked, "meta"));
+      panel.append(card);
+    }
+    return "Research complete.";
+  });
+};
+$("research").oninput = () => $("research-results").replaceChildren();
+$("load-cases").onclick = () => run(async () => {
+  const result = await api("reference/scenarios");
+  const list = $("cases");
+  list.replaceChildren();
+  for (const item of result.cases) {
+    const card = node("article");
+    card.append(node("h3",item.title));
+    for (const row of item.rows) {
+      const details = node("p",
+        row.ref + " · " + row.status + " · " + item.left_label + ": ₹" + row.left +
+        " · " + item.right_label + ": " + (row.right === null ? "Missing" : "₹" + row.right) +
+        " · Difference: " + (row.difference === null ? "Unavailable" : "₹" + row.difference));
+      card.append(details);
+    }
+    card.append(node("p",item.review_action), sourceLink(item.source));
+    list.append(card);
+  }
+  return "Synthetic practice cases loaded.";
+});
 
 let noticeRows = [];
 function filterNotices() {

@@ -107,7 +107,7 @@ class TenantPilotTests(unittest.TestCase):
         staff = self.client("alpha-staff")
         endpoint = "/api/reference/press"
         result = staff.get("/api/reference/catalog")
-        self.assertEqual(len(result.json()["topics"]), 37)
+        self.assertEqual(len(result.json()["topics"]), 43)
         self.assertEqual(result.headers["cache-control"], "no-store")
         self.assertEqual(staff.get(endpoint, headers={"X-CA360-Session":"wrong"}).status_code, 409)
         rows = staff.get(endpoint).json()["rows"]
@@ -121,6 +121,30 @@ class TenantPilotTests(unittest.TestCase):
         self.assertIn("reference.press", log)
         self.assertNotIn("private-marker", log)
         self.assertNotIn("reference.press", self.client("beta-admin").get("/api/security/audit").text)
+
+    def test_research_security_and_scenarios(self):
+        endpoint = "/api/reference/research"
+        staff = self.client("alpha-staff")
+        payload = {"question":"TDS certificate mismatch tax credit private-query-marker","period":"2026-27"}
+        with TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as guest:
+            self.assertEqual(guest.post(endpoint,json=payload).status_code,401)
+            self.assertEqual(guest.get("/api/reference/scenarios").status_code,401)
+        self.assertEqual(staff.post(endpoint,json=payload,headers={"X-CA360-Session":"wrong"}).status_code,409)
+        self.assertEqual(staff.post(endpoint,json=payload,headers={"Origin":"https://example.invalid"}).status_code,403)
+        r=staff.post(endpoint,json=payload)
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json()["mode"],"research_only")
+        self.assertIsNone(r.json()["answer"])
+        self.assertEqual(r.headers["cache-control"],"no-store")
+        self.assertNotIn("private-query-marker",r.text)
+        for invalid in ({"question":[]},{"question":"CSI file","period":"2026-29"},
+                        {"question":"CSI file","category":[]},{"question":"CSI file","client_id":"c1"}):
+            self.assertEqual(staff.post(endpoint,json=invalid).status_code,400)
+        self.assertEqual(len(staff.get("/api/reference/scenarios").json()["cases"]),6)
+        log = self.client("alpha-admin").get("/api/security/audit").text
+        self.assertIn("reference.research",log)
+        self.assertNotIn("private-query-marker",log)
+        self.assertNotIn("reference.research",self.client("beta-admin").get("/api/security/audit").text)
 
     def test_anonymous_forged_origin_and_unlisted(self):
         c = TestClient(self.app, base_url=ORIGIN)

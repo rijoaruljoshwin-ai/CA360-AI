@@ -22,6 +22,7 @@ from starlette.routing import compile_path
 
 from app.ai.gst_reference import answer as gst_answer, catalog
 from app.ai.pib_notices import PressFeed
+from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
@@ -233,6 +234,20 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                 request.headers.get("x-ca360-session", "").encode(), context.encode()
             ):
                 return response(409, "Session changed. Sign in again.")
+            if path == "/api/reference/scenarios" and method == "GET":
+                return JSONResponse({"cases": scenarios()}, headers={"Cache-Control": "no-store"})
+            if path == "/api/reference/research" and method == "POST":
+                if size > 2048 or request.headers.get("content-type") != "application/json":
+                    return response(400, "Expected a short JSON research query.")
+                payload = await request.json()
+                if not isinstance(payload, dict) or "question" not in payload or set(payload) - {"question", "period", "category"}:
+                    return response(400, "Provide only question, optional period and category.")
+                try:
+                    reply = research(payload["question"], payload.get("period"), payload.get("category"))
+                except ValueError as exc:
+                    return response(400, str(exc))
+                await run_in_threadpool(store.audit, actor, "reference.research", reply["mode"], secrets.token_hex(12))
+                return JSONResponse(reply, headers={"Cache-Control": "no-store"})
             if path == "/api/reference/catalog" and method == "GET":
                 return JSONResponse(catalog(), headers={"Cache-Control": "no-store"})
             if path in ("/api/reference/notices", "/api/reference/press") and method in ("GET", "POST"):

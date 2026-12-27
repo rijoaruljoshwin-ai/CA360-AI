@@ -523,5 +523,131 @@
       "Where is SA 500",
       "SA 500 evidence purpose"
     ]
+  },
+  {
+    "id": "gst2b_export",
+    "category": "GST",
+    "title": "Download GSTR-2B data",
+    "form": "2b",
+    "scope": "download|export|excel|json|file format",
+    "answer": "Open the return dashboard for the selected tax period and retrieve the generated GSTR-2B statement. The portal provides Excel and JSON exports. Retain the period and retrieval date with the original file, and use the document-level data rather than only a summary for reconciliation.",
+    "source": "GST Portal · View and download GSTR-2B FAQ, Q2–4",
+    "url": "https://tutorial.gst.gov.in/userguide/returns/FAQ_gstr2b.htm",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "Download GSTR-2B Excel",
+      "Export 2B statement",
+      "GSTR2B JSON file",
+      "Where to download GSTR 2B",
+      "What file formats can I export from 2B",
+      "Get GSTR2B Excel export"
+    ]
+  },
+  {
+    "id": "einvoice_export",
+    "category": "GST",
+    "title": "Export e-invoices populated in GSTR-1",
+    "form": "e invoice|einvoice|e invoices|einvoices",
+    "scope": "export|download|excel|spreadsheet",
+    "answer": "The GSTR-1 screen offers an Excel export of e-invoice details populated in that return. Compare the exported document list with the sales register and investigate any gaps before the CA reviews the return.",
+    "source": "GST Portal · GSTR-1 FAQ, e-invoice downloads",
+    "url": "https://tutorial.gst.gov.in/userguide/returns/GSTR_1.htm",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "Download GSTR-1 e-invoice details",
+      "Export e invoices from GSTR1",
+      "E invoice Excel export",
+      "Download populated e-invoices",
+      "Where is e invoice spreadsheet",
+      "Export einvoice records"
+    ]
+  },
+  {
+    "id": "tan_lookup",
+    "category": "Income tax",
+    "title": "Verify deductor TAN details",
+    "form": "know tan|tan details|deductor tan|tan lookup",
+    "scope": "what|verify|check|find|lookup|view|meaning",
+    "answer": "The department offers a public Know TAN Details service to inspect the basic details and jurisdiction information for a deductor or collector. Use the official portal to verify the record; do not enter identifiers or verification codes into CA360's public reference search.",
+    "source": "Income Tax Department · Know TAN Details user manual",
+    "url": "https://www.incometax.gov.in/iec/foportal/help/know-tan?mobile-app=1",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "What is Know TAN Details",
+      "Verify deductor TAN details",
+      "Find TAN lookup",
+      "View Know TAN information",
+      "Check deductor TAN",
+      "Where can I find TAN details"
+    ]
+  },
+  {
+    "id": "tax_payment_history",
+    "category": "Income tax",
+    "title": "Retrieve income tax payment receipt",
+    "form": "income tax payment history|e pay tax|income tax challan",
+    "scope": "history|receipt|download|view|find|check",
+    "answer": "Use the signed-in e-Pay Tax payment history to inspect the selected payment and retrieve its receipt. The details view shows the associated challan identifiers. Check these against bank and tax working papers before marking the payment reconciled.",
+    "source": "Income Tax Department · Create Challan through PAN Login FAQ",
+    "url": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/create-challan-through-pan-login",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "Find income tax payment history",
+      "View e Pay Tax receipt",
+      "Download income tax challan receipt",
+      "Check e-pay tax payment history",
+      "Where is income tax challan receipt",
+      "View e Pay Tax payment details"
+    ]
+  },
+  {
+    "id": "csi_export",
+    "category": "Income tax",
+    "title": "Retrieve challan status inquiry file for TDS",
+    "form": "csi file|challan status inquiry",
+    "scope": "what|download|export|purpose|where|find|meaning",
+    "answer": "The CSI file carries challan details used to verify tax payments when preparing TDS filings. The department describes downloading it through e-Pay Tax payment history after signing in as a TAN user and choosing the payment date range. Check the portal instructions for the period of the payments.",
+    "source": "Income Tax Department · General Questions FAQ, Q18–22",
+    "url": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/General%20Questions-faqs",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "What is a CSI file",
+      "Download challan status inquiry file",
+      "CSI file purpose",
+      "Where to find CSI file",
+      "Export CSI file for TDS",
+      "Meaning of challan status inquiry"
+    ]
+  },
+  {
+    "id": "e_proceedings",
+    "category": "Income tax",
+    "title": "Inspect income tax e-proceedings",
+    "form": "e proceedings|eproceedings",
+    "scope": "what|view|find|check|track|where|submission",
+    "answer": "The e-Proceedings service allows a registered taxpayer or authorized representative to inspect communications from the department and track submissions. Preserve the original communication, attachments and acknowledgement. A CA should assess the individual response and timing.",
+    "source": "Income Tax Department · e-Proceedings FAQ",
+    "url": "https://www.incometax.gov.in/iec/foportal/help/respond-to-e-proceedings-faq?mobile-app=1",
+    "source_kind": "Portal FAQ / manual",
+    "checked": "2026-12-27",
+    "effective_note": "",
+    "examples": [
+      "View income tax e proceedings",
+      "What is e-Proceedings",
+      "Find eproceedings communication",
+      "Track e proceedings submissions",
+      "Where are e-proceedings",
+      "Check eproceedings submission history"
+    ]
   }
 ]
