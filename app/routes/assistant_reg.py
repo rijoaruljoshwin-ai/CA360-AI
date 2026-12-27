@@ -13,6 +13,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.ai.call_automation import build_bilingual_call_script, get_telephony_status
+from app.ai.contacts_service import extract_call_intent_and_target
+from app.routes.contacts_whatsapp import prepare_call_from_contacts
 from app.ai.knowledge import (
     build_gemini_prompt,
     build_workspace_context,
@@ -205,6 +207,52 @@ def assistant_chat(body: AssistantChatRequest):
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
     target_period = body.period or client["financial_period"]
+
+    # Intercept real-contact lookup & WhatsApp calling commands before recon evidence guard
+    call_cmd = extract_call_intent_and_target(body.question)
+    if call_cmd:
+        prep = prepare_call_from_contacts(
+            query=call_cmd["query"],
+            purpose=call_cmd["purpose"],
+            client_id=body.client_id,
+        )
+        st = prep["status"]
+        wa = prep.get("whatsapp") or {}
+        if st == "AWAITING_AUTHORIZATION":
+            card = prep["confirmation_card"]
+            wa_note = (
+                "WhatsApp Cloud API is configured."
+                if wa.get("configured")
+                else f"WhatsApp Cloud API is NOT configured yet (missing: {', '.join(wa.get('missing_env') or [])}). No call has been placed."
+            )
+            answer = (
+                f"Contact: {card['Contact']}\n"
+                f"Phone: {card['Phone']}\n"
+                f"Calling platform: {card['Calling platform']}\n"
+                f"Purpose: {card['Purpose']}\n"
+                f"Status: {card['Status']}\n\n"
+                f"- Source: `{card['Source']}` | Call permission: `{card['Call permission']}`\n"
+                f"- Session ID: `{prep['session']['id']}`\n"
+                f"- {wa_note}"
+            )
+        elif st == "MULTIPLE_MATCHES":
+            lines = "\n".join(
+                f"- **{m['display_name']}** (`{m['phone_e164'] or m['phone_raw']}`, source: `{m['source']}`, id: `{m['id']}`)"
+                for m in prep["matches"]
+            )
+            answer = f"Multiple matching contacts found for **{call_cmd['query']}**. Please confirm which contact to call:\n\n{lines}"
+        else:
+            answer = prep.get("message") or f"Unable to prepare WhatsApp call ({st})."
+        return {
+            "answer": answer,
+            "citations": [],
+            "evidence_ids": [],
+            "executed_action": None,
+            "whatsapp_call": prep,
+            "review_required": True,
+            "mode": "whatsapp_call_prepare",
+        }
+
     if body.attached_document_id:
         doc = db.get_document(body.attached_document_id)
         if not doc or doc["client_id"] != body.client_id or doc["period"] != target_period:

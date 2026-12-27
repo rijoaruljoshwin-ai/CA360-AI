@@ -15,7 +15,7 @@ from app.config import get_cors_origins, get_settings
 from app.database import db
 from app.evaluation.benchmark import run_benchmark
 from app.rag.ingestion import list_regulatory_updates
-from app.routes import ai_control, assistant_reg, clients_docs, reconcile_verify, workflow_reports
+from app.routes import ai_control, assistant_reg, clients_docs, contacts_whatsapp, reconcile_verify, workflow_reports
 
 logger = setup_logging()
 
@@ -48,6 +48,7 @@ app.add_middleware(
 app.include_router(clients_docs.router)
 app.include_router(reconcile_verify.router)
 app.include_router(ai_control.router)
+app.include_router(contacts_whatsapp.router)
 app.include_router(assistant_reg.router)
 app.include_router(workflow_reports.router)
 
