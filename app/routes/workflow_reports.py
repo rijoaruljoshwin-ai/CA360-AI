@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import is_demo_mode
 from app.database import db
+from app.routes.bank import validate_decision as validate_bank_decision
 from app.routes.tally import read_linked_document
 from app.security.assignments import require_client, require_record, restricted
 from app.documents.extractor import extract_document_data
@@ -319,7 +320,12 @@ def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
         if actor():
             authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
             daybooks = dict(conn.execute("SELECT review_id,document_id FROM tally_imports"))
+            banks = dict(conn.execute("""SELECT b.review_id,a.username FROM bank_runs b
+                 JOIN tally_imports t ON t.document_id=b.daybook_id
+                 JOIN review_authors a ON a.review_id=t.review_id"""))
             for review in reviews:
+                if review["id"] in banks:
+                    review["bank_importer"] = banks[review["id"]]
                 review["submitted_by"] = authors.get(review["id"])
                 if review["id"] in daybooks:
                     review["tally_document_id"] = daybooks[review["id"]]
@@ -388,6 +394,7 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
                 raise HTTPException(status_code=409, detail="Submit a new review with verified authorship.")
             if author["username"] == actor():
                 raise HTTPException(status_code=403, detail="A different reviewer must decide this item.")
+            validate_bank_decision(conn, review_id, body.action, body.comment, body.edited_draft)
             if body.action == "APPROVE_DRAFT":
                 link = conn.execute("""SELECT t.document_id, r.client_id FROM tally_imports t
                     JOIN reviews r ON t.review_id=r.id WHERE r.id=?""", (review_id,)).fetchone()

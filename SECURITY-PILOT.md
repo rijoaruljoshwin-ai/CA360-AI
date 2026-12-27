@@ -4,7 +4,7 @@ Use invented data on one trusted computer. This pilot supports a staff member pr
 
 ## Start on Windows
 
-Run from the repository root on the Sprint 3 branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
+Run from the repository root on the `codex/ca360-bank-reconciliation` branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -54,6 +54,35 @@ The parser uses exact voucher types for Sales, Purchase, Receipt, Payment, Journ
 The preview confirmation is tied to the session, client, month, file bytes and parser version. A restart requires a fresh preview. Saving encrypts the original in the firm's file vault and stores counts, attribution and the review link in the local database. Linked originals cannot be deleted through the desk. Repeating identical bytes for the same client and month reuses the review, even after a final decision. Different files can overlap. Never add their totals together without reconciling the underlying vouchers. Saved evidence requires its original parser version.
 
 See Tally's [export guide](https://help.tallysolutions.com/export-data-in-tally/), [sample voucher XML](https://help.tallysolutions.com/sample-xml/) and [posting direction reference](https://help.tallysolutions.com/article/DeveloperReference/faq/8855.html). Run `python -m pytest -q tests/test_tally.py tests/test_tally_pilot.py` and the pilot browser check below.
+
+## Bank reconciliation with a saved Tally Day Book
+
+Use synthetic records only. This compares monthly INR movements in **one named ledger**. Check the bank, account ownership, selected client, period and coverage of both exports yourself. The pilot cannot confirm that a ledger is a bank account. It does not read live feeds, post entries, instruct payments or reconcile opening and closing balances.
+
+1. As assigned staff or an administrator, save the November Day Book above. Open **Bank reconciliation · Compare statement with Tally** and select that saved import. Choose **Try November bank statement** or upload [the synthetic statement](sample_data/synthetic_bank_nov2026.csv) and choose **Preview bank reconciliation**. A preview creates no document or review.
+2. Check seven bank rows against three vouchers in `Practice bank`. The six cases include a ₹11,800 payment and two deposits totalling ₹17,700 linked to one receipt. The four exceptions are a ₹500 shortfall on `C-01`, a ₹35.40 debit in the statement only and both copies of a ₹125 debit. The statement includes every row, so bank movement is ₹3,614.60 and book movement is ₹3,400.00. The signed difference is ₹214.60. Investigate every exception even if differences cancel out.
+3. Expand a case to inspect the CSV row, date, voucher and ledger line. Search and filters only change the display. **Submit bank reconciliation** saves the entire comparison for review. The original statement is encrypted in the pilot vault. The same statement bytes and saved Day Book reuse the same review, even after a final decision. A changed file creates a separate comparison. Check for overlap before combining results.
+4. A different assigned reviewer or administrator uses **Inspect reconciliation** in the review queue. The Day Book must be independently approved first. The bank approver may be the Day Book reviewer but cannot be its importer or the bank preparer. Record a note and request evidence, return for correction, reject or approve. Approval records review of the comparison. All unresolved exceptions stay visible.
+5. Under **Final decisions**, choose **Download bank report** on an approved comparison. Reopening, approval and export recheck the originals, parser and matching versions and the evidence fingerprint. Protect the downloaded CSV separately. It includes one line per source record, both file hashes, the review identifiers and a signed difference once per case. The first record carries the note and control totals. Import identifiers as text to preserve their formatting. User text is prefixed with an apostrophe. Blank unavailable amounts must never be treated as zero.
+
+### Statement format and matching rules
+
+Use **Download bank template** for the required column order. The reader accepts UTF-8 with an optional BOM, up to 2 MiB and 10,000 data rows. One invalid row rejects the statement. Bank-specific downloads need conversion to this format.
+
+| Column | Requirement |
+| --- | --- |
+| `transaction_id` | Use a stable ID of 1–80 characters. Start with an ASCII letter or digit. Remaining characters may also include a dot, slash, hyphen or underscore. |
+| `date` | Use YYYY-MM-DD in the Day Book month. |
+| `ledger` | Use the same exact Tally ledger name throughout. |
+| `currency` | Use INR. |
+| `debit`, `credit` | Put a positive plain amount in one column and zero or blank in the other. Use at most two decimal places and no grouping separators. |
+| `voucher_refs` | Optional. Use up to eight distinct voucher numbers in the ID format above, separated by a vertical bar. Use the same voucher number on separate instalments. |
+
+The engine compares integer paise on the named bank posting. Incoming statement credits and Day Book bank debits are positive. Outgoing statement debits and Day Book bank credits are negative. Excluded vouchers contribute nothing. A flagged voucher or multiple postings to the same ledger within one voucher can leave a value unknown. The desk then shows known book movements separately and withholds the full difference.
+
+Matching requires explicit case-insensitive references, compatible directions and exact totals within three calendar days of each linked posting. This is a pilot tolerance within a single month. One-to-many and many-to-one groups may match. A shortfall or excess stays open. Repeated transaction IDs or identical date, signed amount and references flag potential duplicates within the statement. Overlapping many-to-many groups require manual allocation. Without a reference, a same-day amount match is only a candidate. The pilot never removes suspected duplicates or assigns an entry twice.
+
+Run `python -m pytest -q tests/test_bank.py tests/test_bank_pilot.py` and `python -m tests.pilot_browser` to check the matching rules, evidence controls and approval workflow.
 
 ## Access and offboarding
 

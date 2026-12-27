@@ -50,3 +50,21 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .financial-warning{font-weight:600;color:#794700}
 .financial-metric{padding:12px;margin:8px 0}
 .financial-contributions p{margin:6px 0}
+#bank-panel [hidden]{display:none}
+#bank-results h3,#bank-results [role=status],.bank-case{scroll-margin-top:84px}
+#bank-results h3{margin:24px 0 4px}
+.bank-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.bank-totals>div{padding:12px;background:#eef4f8;border-radius:8px;font-size:14px}
+.bank-totals strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.bank-totals>div:last-child{background:#dff3ef;color:#06554b}
+.bank-totals>div.check{background:#fff1d5;color:#794700}
+.bank-case,.bank-proof{padding:12px;margin:8px 0}
+.bank-case summary span{display:inline-block;margin:2px 14px 2px 0}
+.bank-status{padding:3px 8px;border-radius:6px;font-size:14px}
+.bank-status.settled{background:#e1f4ee;color:#075d54}
+.bank-status.open-item{background:#fff1d5;color:#794700}
+.bank-lines h4{margin:16px 0 4px}
+.bank-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:8px 0;border-top:1px solid #dae2ec}
+.bank-line b:nth-child(2){text-align:right;font-variant-numeric:tabular-nums}
+.bank-line span{grid-column:1/-1}
+@media(max-width:600px){.bank-totals{grid-template-columns:1fr}.bank-totals>div{display:flex;align-items:center;justify-content:space-between;gap:8px}.bank-totals strong{font-size:17px;text-align:right}.bank-case summary span:last-child{display:block}}

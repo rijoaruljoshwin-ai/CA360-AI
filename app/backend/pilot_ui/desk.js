@@ -22,6 +22,7 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  bankDesk.reset();
   clearFinancial();
   $("financial-form").reset();
   $("financial-panel").open = false;
@@ -135,12 +136,14 @@ function renderReviews() {
       inspect.onclick = () => inspectDayBook(r.tally_document_id);
       card.append(inspect);
     }
+    if (r.bank_importer) bankDesk.addReview(card,r);
     if (r.reviewer_comment) card.append(node("p","Reviewer comment · " + r.reviewer_comment));
     if (r.updated_by) card.append(node("p","Last updated by " + r.updated_by,"meta"));
     if (!final(r) && session.role !== "staff" && r.submitted_by && r.submitted_by !== session.username) {
       const form = node("form");
       const action = field(form,"Decision","select","action");
       for (const value of ["","REQUEST_MORE_EVIDENCE","RETURN_FOR_CORRECTION","REJECT","APPROVE_DRAFT"]) {
+        if (value === "APPROVE_DRAFT" && r.bank_importer === session.username) continue;
         action.add(new Option(value ? words(value) : "Choose a decision",value));
       }
       action.required = true;
@@ -213,6 +216,7 @@ async function refresh() {
   const rows = await api("reviews" + query);
   const results = await api("findings" + query);
   reviews = rows.reviews;
+  bankDesk.populate(reviews);
   findings = results.findings.filter(f => f.reconciliation_run_id);
   renderReviews();
   renderFindings();

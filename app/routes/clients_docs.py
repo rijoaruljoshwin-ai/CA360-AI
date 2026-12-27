@@ -300,6 +300,10 @@ def delete_document_route(doc_id: str):
             "SELECT 1 FROM tally_imports WHERE document_id=?", (doc_id,)
         ).fetchone():
             raise HTTPException(409, "The Day Book is linked to review evidence and must be retained.")
+        if actor() and conn.execute(
+            "SELECT 1 FROM bank_runs WHERE statement_id=?", (doc_id,)
+        ).fetchone():
+            raise HTTPException(409, "The statement is retained as reconciliation evidence.")
         db.delete_document(doc_id, conn=conn)
         db.recompute_client_status(doc["client_id"], period=doc["period"], conn=conn)
         db.add_audit_log(

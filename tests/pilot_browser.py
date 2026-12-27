@@ -151,6 +151,90 @@ def exercise_financial(staff, reviewer):
     expect(panel).to_contain_text("₹22,000.00")
 
 
+def exercise_bank(staff, reviewer, other):
+    sample = SAMPLES / "synthetic_bank_nov2026.csv"
+    staff.locator("#bank-panel summary").click()
+    with staff.expect_download() as template:
+        staff.locator("#bank-template").click()
+    assert template.value.path().read_bytes() == sample.read_bytes()
+    staff.locator("#bank-sample").click()
+    results = staff.locator("#bank-results")
+    expect(results).to_contain_text("₹214.60")
+    expect(results.locator(".bank-case")).to_have_count(4)
+    expect(results).to_contain_text("Day Book needs independent approval")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    results.get_by_role("searchbox").fill("C-01")
+    expect(results.locator(".bank-case")).to_have_count(1)
+    results.locator(".bank-case summary").click()
+    expect(results).to_contain_text("Difference ₹500.00")
+    expect(results).to_contain_text("CSV row 5")
+    expect(results).to_contain_text("Voucher 5 · Ledger line 2")
+    results.get_by_role("searchbox").fill("")
+    results.locator("[name=bank_status]").select_option("split")
+    results.locator(".bank-case summary").click()
+    expect(results).to_contain_text("₹17,700.00")
+    expect(results.locator(".bank-line")).to_have_count(3)
+    results.get_by_role("button", name="Discard bank preview").click()
+    expect(results).to_be_empty()
+    staff.locator("#bank-file").set_input_files(sample)
+    compare = staff.get_by_role("button", name="Preview bank reconciliation")
+    compare.click()
+    expect(results).to_contain_text("₹214.60")
+    staff.locator("#bank-file").set_input_files(SAMPLES / "purchase_register_nov2026.csv")
+    expect(results).to_be_empty()
+    compare.click()
+    expect(staff.locator("#status")).to_contain_text("bank template")
+    staff.locator("#bank-file").set_input_files(sample)
+    compare.click()
+    results.get_by_role("button", name="Submit bank reconciliation").click()
+    expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
+    expect(results).to_be_empty()
+    expect(staff.locator("#reviews")).to_contain_text("4 exceptions")
+    other.locator("#refresh").click()
+    expect(other.locator("#refresh")).to_be_enabled()
+    expect(other.locator("#reviews")).not_to_contain_text("Review bank reconciliation")
+
+    reviewer.locator("#refresh").click()
+    expect(reviewer.locator("#refresh")).to_be_enabled()
+    card = reviewer.locator("#reviews article").filter(has_text="Review bank reconciliation")
+    expect(card.get_by_role("button", name="Download bank report")).to_have_count(0)
+    card.get_by_role("button", name="Inspect reconciliation").click()
+    panel = reviewer.locator("#bank-results")
+    expect(panel).to_contain_text("₹214.60")
+    expect(reviewer.locator("#bank-form")).to_be_hidden()
+    panel.get_by_role("button", name="Close reconciliation").click()
+    expect(card.get_by_role("button", name="Inspect reconciliation")).to_be_focused()
+
+    def approve(item, comment):
+        item.locator("select").select_option("APPROVE_DRAFT")
+        item.locator("textarea").fill(comment)
+        item.get_by_role("button", name="Record decision").click()
+
+    approve(card, "Checked all sources.")
+    expect(reviewer.locator("#status")).to_contain_text("Day Book approval first")
+    approve(reviewer.locator("#reviews article").filter(has_text="Review Day Book"),
+            "Reviewed the sample. J-18 remains excluded.")
+    expect(reviewer.locator("#status")).to_contain_text("Decision recorded")
+    approve(card, "Reviewed the report with four unresolved exceptions.")
+    expect(card).to_have_count(0)
+    reviewer.locator("#filter").select_option("closed")
+    with reviewer.expect_download() as download:
+        card.get_by_role("button", name="Download bank report").click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        entries = list(csv.DictReader(stream))
+    assert len(entries) == 10
+    assert {r["status"] for r in entries} == {"partial", "bank_only", "matched", "split", "duplicate"}
+    assert all(r["decision"] == "APPROVED" for r in entries)
+    staff.locator("#refresh").click()
+    expect(staff.locator("#refresh")).to_be_enabled()
+    staff.locator("#filter").select_option("closed")
+    staff.get_by_role("button", name="Inspect reconciliation").click()
+    expect(results).to_contain_text("APPROVED")
+    expect(results).to_contain_text("₹214.60")
+    staff.get_by_role("button", name="Inspect Day Book").click()
+    expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -277,6 +361,7 @@ def main():
                     and "Evidence checked." in content
                 )
                 exercise_daybook(staff, reviewer, other)
+                exercise_bank(staff, reviewer, other)
                 exercise_financial(staff, reviewer)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
@@ -289,6 +374,8 @@ def main():
                 expect(staff.locator("#documents")).to_be_empty()
                 expect(staff.locator("#tally-results")).to_be_empty()
                 expect(staff.locator("#financial-results")).to_be_empty()
+                expect(staff.locator("#bank-results")).to_be_empty()
+                expect(staff.locator("#bank-book option")).to_have_count(0)
                 reviewer.locator("#notices summary").click()
                 expect(reviewer.locator("#checked")).to_contain_text("Saved")
                 reviewer.locator("#notice-filter").fill("153/2026")
@@ -345,7 +432,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

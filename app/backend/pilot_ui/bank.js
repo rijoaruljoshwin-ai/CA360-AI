@@ -1,0 +1,214 @@
+"use strict";
+
+// Uses the authenticated desk's request, focus, money and paging helpers.
+const bankDesk = (() => {
+  const panel = $("bank-panel"), form = $("bank-form"), results = $("bank-results");
+  const book = $("bank-book"), file = $("bank-file");
+  const labels = {
+    matched:"Matched", split:"Split or combined", partial:"Partial payment", excess:"Excess amount",
+    duplicate:"Possible duplicate", candidate:"Possible match", ambiguous:"Ambiguous",
+    conflict:"Conflict", book_review:"Check Day Book", bank_only:"Bank only", books_only:"Books only"
+  };
+  let revision = 0;
+  function discard() {
+    revision++;
+    results.replaceChildren();
+  }
+  function reset() {
+    discard();
+    form.reset();
+    book.replaceChildren();
+    panel.open = false;
+    panel.hidden = true;
+  }
+  function populate(rows) {
+    panel.hidden = session.role === "reviewer";
+    form.hidden = panel.hidden;
+    const books = rows.filter(r => r.tally_document_id && r.status !== "REJECTED");
+    $("bank-empty").hidden = Boolean(books.length);
+    $("bank-inputs").hidden = !books.length;
+    if (books.length > 1) book.add(new Option("Select the source Day Book",""));
+    for (const r of books) {
+      book.add(new Option(r.period + " · " + words(r.status) + " · " + r.tally_document_id,r.tally_document_id));
+    }
+  }
+  function route(rid, report=false) {
+    return "bank/runs/" + encodeURIComponent(rid) + (report ? "/report" : "") +
+      "?" + new URLSearchParams({client_id:$("client").value});
+  }
+  function focusCard(id) {
+    const button = $("bank-" + id) || $("filter");
+    button.focus({preventScroll:true});
+    button.scrollIntoView({block:"center"});
+  }
+  function addReview(card,r) {
+    const inspect = node("button","Inspect reconciliation","secondary");
+    inspect.id = "bank-" + r.id;
+    inspect.onclick = () => run(async () => {
+      discard();
+      const current = revision;
+      const data = await api(route(r.id));
+      if (current !== revision || data.client_id !== $("client").value) return "Selection changed.";
+      form.hidden = true;
+      panel.hidden = false;
+      panel.open = true;
+      show(data,null);
+      return "Reopened bank evidence.";
+    });
+    card.append(inspect);
+    if (r.status === "APPROVED") {
+      const download = node("button","Download bank report");
+      download.onclick = () => run(async () => {
+        const csv = await api(route(r.id,true),undefined,true);
+        saveDownload(csv,"CA360-bank-" + r.period + "-" + r.id + ".csv");
+        return "Bank report ready.";
+      });
+      card.append(download);
+    }
+  }
+  function resultCase(item) {
+    const entry = node("details",null,"bank-case");
+    const summary = node("summary");
+    const good = item.status === "matched" || item.status === "split";
+    summary.append(node("span",labels[item.status],"bank-status " + (good ? "settled" : "open-item")),
+      node("span",item.bank[0]?.id || item.books[0]?.id || "No reference"),
+      node("span","Difference " + financialAmount(item.difference)));
+    entry.append(summary,node("p",item.reason));
+    entry.ontoggle = () => {
+      if (!entry.open || entry.querySelector(".bank-lines")) return;
+      const evidence = node("div",null,"bank-lines");
+      for (const [name,rows] of [["Statement",item.bank],["Tally",item.books]]) {
+        if (!rows.length) continue;
+        evidence.append(node("h4",name));
+        const render = row => {
+          const ref = row.lines ? "Voucher " + row.row + " · Ledger line " + row.lines.join(", ") :
+            "CSV row " + row.row + " · " + (row.refs || "No voucher reference");
+          const line = node("div",null,"bank-line");
+          line.append(node("b",row.id || "No number"),node("b",financialAmount(row.amount)),
+            node("span",row.date + " · " + ref,"meta"));
+          return line;
+        };
+        if (rows.length > 20) financialPages(evidence,rows,render,"");
+        else evidence.append(...rows.map(render));
+      }
+      entry.append(evidence);
+    };
+    return entry;
+  }
+  function show(data,source) {
+    const heading = node("h3",data.ledger + " · " + data.period);
+    heading.tabIndex = -1;
+    results.replaceChildren(heading);
+    results.append(node("p",data.client_name + " · " + (source ? "Preview" : words(data.status)) +
+      " · " + data.bank_rows + " statement rows · " + data.book_rows + " vouchers","meta"));
+    const totals = node("div",null,"bank-totals");
+    for (const [title,value] of [["Bank movement",data.bank_net],
+        [data.unvalued ? "Known book entries" : "Book movement",data.books_net],["Bank less books",data.difference]]) {
+      const cell = node("div");
+      cell.append(node("span",title),node("strong",financialAmount(value)));
+      totals.append(cell);
+    }
+    results.append(totals);
+    if (data.exceptions) {
+      totals.lastElementChild.classList.add("check");
+      results.append(node("p",data.exceptions + (data.exceptions === 1 ? " exception needs" : " exceptions need") +
+          (data.difference === "0.00" ? " review despite a zero net difference." : " review."),"financial-warning"));
+    }
+    results.append(node("p","Incoming amounts are positive. Statement totals include possible duplicates. " +
+      "These movements exclude opening balances.","meta"));
+    if (data.unvalued) results.append(node("p","Check " + data.unvalued +
+      " unvalued voucher(s) before comparing totals.","financial-warning"));
+    if (!data.has_company_header) results.append(node("p","No company header in the Day Book. Check both sources against the selected client.","financial-warning"));
+    const info = node("details",null,"bank-proof");
+    info.append(node("summary","Source records and review status"),
+      node("p","Day Book " + data.daybook_id + " · " + words(data.daybook_status) +
+        "\nAcross all ledgers, " + data.daybook_counts.review + " vouchers need review and " +
+        data.daybook_counts.excluded + " are excluded.\nStatement SHA-256 " + data.statement_sha256 +
+        "\nDay Book SHA-256 " + data.daybook_sha256 + "\nEngine v" + data.version + " · " + data.fingerprint,"meta"));
+    if (data.statement_id) info.append(node("p","Statement " + data.statement_id + "\nReview " + data.review_id,"meta"));
+    results.append(info);
+    if (data.daybook_status !== "APPROVED") results.append(node("p",
+      "The Day Book needs independent approval before the bank review can be approved."));
+    const filters = node("div",null,"row");
+    const status = field(filters,"Cases","select","bank_status");
+    status.add(new Option("All cases (" + data.cases.length + ")","all"));
+    status.add(new Option("Exceptions (" + data.exceptions + ")","exceptions"));
+    for (const [key,label] of Object.entries(labels)) {
+      if (data.counts[key]) status.add(new Option(label + " (" + data.counts[key] + ")",key));
+    }
+    if (data.exceptions) status.value = "exceptions";
+    const search = field(filters,"Transaction or voucher number","input","bank_search");
+    search.type = "search";
+    search.autocomplete = "off";
+    const list = node("div");
+    function render() {
+      const q = search.value.trim().toLowerCase();
+      const filtered = data.cases.filter(c => {
+        if (status.value === "exceptions" && ["matched","split"].includes(c.status)) return false;
+        if (!["all","exceptions",c.status].includes(status.value)) return false;
+        return !q || [...c.bank,...c.books].some(r => (r.id + " " + (r.refs || "")).toLowerCase().includes(q));
+      });
+      list.replaceChildren();
+      financialPages(list,filtered,resultCase,"No cases match these filters.");
+    }
+    status.onchange = search.oninput = render;
+    render();
+    results.append(filters,list);
+    const actions = node("div",null,"row");
+    if (source) {
+      results.append(node("p","Check the bank ledger and client. Saving retains the original and submits all cases, including hidden ones.","meta"));
+      const submit = node("button","Submit bank reconciliation");
+      submit.onclick = () => run(async () => {
+        if (data.client_id !== $("client").value || data.daybook_id !== book.value) {
+          discard();
+          throw new Error("Select the correct sources and preview again.");
+        }
+        const saved = await api("bank/submit?" + new URLSearchParams({client_id:data.client_id,daybook_id:data.daybook_id}),
+          source,false,data.preview_id,"text/csv");
+        $("filter").value = saved.reused ? "all" : "open";
+        await refresh();
+        focusCard(saved.review_id);
+        return saved.reused ? "Opened existing comparison." : "Bank reconciliation submitted.";
+      });
+      actions.append(submit);
+    }
+    const clear = node("button",source ? "Discard bank preview" : "Close reconciliation","secondary");
+    clear.onclick = () => {
+      discard();
+      file.value = "";
+      if (source) panel.querySelector("summary").focus();
+      else {
+        form.hidden = panel.hidden = session.role === "reviewer";
+        focusCard(data.review_id);
+      }
+      message("Reconciliation closed.");
+    };
+    actions.append(clear);
+    results.append(actions);
+    heading.focus({preventScroll:true});
+    heading.scrollIntoView({block:"start"});
+  }
+  async function preview(sample) {
+    discard();
+    const current = revision;
+    const client_id = $("client").value, daybook_id = book.value;
+    if (!daybook_id) throw new Error("Choose a saved Day Book first.");
+    if (sample) file.value = "";
+    const raw = sample ? await api("bank/sample",undefined,true) : file.files[0];
+    if (revision !== current) return "Selection changed.";
+    if (!raw || !raw.size || raw.size > 2 * 1024 * 1024 || (!sample && !raw.name.toLowerCase().endsWith(".csv")))
+      throw new Error("Select a non-empty CSV up to 2 MiB.");
+    const result = await api("bank/preview?" + new URLSearchParams({client_id,daybook_id}),raw,false,null,"text/csv");
+    if (revision !== current || client_id !== $("client").value || daybook_id !== book.value) return "Selection changed.";
+    show(result,raw);
+    return "Bank preview ready. Nothing saved.";
+  }
+  form.oninput = discard;
+  form.onsubmit = event => { event.preventDefault(); run(() => preview(false)); };
+  $("bank-sample").onclick = () => run(() => preview(true));
+  $("bank-template").onclick = () => run(async () => {
+    saveDownload(await api("bank/sample",undefined,true),"synthetic_bank_nov2026.csv");
+    return "Bank template ready.";
+  });
+  return {reset,populate,addReview};
+})();
