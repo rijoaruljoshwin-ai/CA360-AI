@@ -77,3 +77,12 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .bank-balances .balance-ok{font-size:14px;color:#075d54}
 .bank-balances p{margin:10px 0}
 @media(max-width:600px){.bank-balances table{font-size:13px}.bank-balances th,.bank-balances td{padding:8px 2px}.bank-balances th:first-child{width:23%}}
+#period-panel [hidden]{display:none}
+#period-results h3,#period-results [role=status]{scroll-margin-top:84px}
+#period-results h3{margin-top:24px}
+.period-choice{display:grid;grid-template-columns:22px 90px 1fr;align-items:center;gap:12px;border:1px solid #d6e0e8;border-radius:8px;padding:12px;cursor:pointer}
+.period-choice:has(:checked){background:#eef8f6;border-color:#008173}
+.period-choice input{width:20px;height:20px;margin:0;accent-color:#006b60}
+.bank-status.pending-check{background:#e2eefc;color:#234a7d}
+@media(max-width:600px){.period-choice{grid-template-columns:22px minmax(0,1fr);gap:6px 12px}.period-choice span{grid-column:2}}
+.period-ok{color:#075d54;font-weight:600}

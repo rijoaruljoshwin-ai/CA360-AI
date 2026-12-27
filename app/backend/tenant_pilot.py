@@ -26,7 +26,7 @@ from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
-from app.routes import bank, financial_intelligence, tally
+from app.routes import bank, bank_periods, financial_intelligence, tally
 from app.security import assignments
 from app.security.scope import firm_scope
 from app.security.file_vault import DEFAULT_KEY, load_key, prepare_installation, scoped_files
@@ -75,18 +75,22 @@ ROUTES = {
             "/api/activity",
             "/api/bank/runs/{review_id}",
             "/api/bank/runs/{review_id}/report",
+            "/api/bank/periods/{review_id}",
+            "/api/bank/periods/{review_id}/report",
             "/api/tally/documents/{doc_id}",
             "/api/financial/sample",
             "/api/regulations",
             "/api/regulatory/updates",
         ),
-        STAFF: ("/api/tally/sample", "/api/bank/sample"),
+        STAFF: ("/api/tally/sample", "/api/bank/sample", "/api/bank/periods/sample/{month}/{kind}"),
         ADMIN: ("/api/dashboard", "/api/audit-logs", "/api/security/assignments"),
     },
     "POST": {
         STAFF: (
             "/api/bank/preview",
             "/api/bank/submit",
+            "/api/bank/periods/preview",
+            "/api/bank/periods/submit",
             "/api/tally/preview",
             "/api/tally/import",
             "/api/documents/check",
@@ -148,6 +152,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
     api.state.preview_key = secrets.token_bytes(32)
     api.include_router(tally.router)
     api.include_router(bank.router)
+    api.include_router(bank_periods.router)
     api.include_router(financial_intelligence.router)
     assignments.initialize_access(store)
     feed = NoticeFeed()
@@ -167,6 +172,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                         username TEXT NOT NULL)""")
                     tally.initialize(conn)
                     bank.initialize(conn)
+                    bank_periods.initialize(conn)
                 initialized.add(root)
 
     @api.middleware("http")
@@ -194,7 +200,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                 return response(413, "Invalid request length.")
 
         token = request.cookies.get(COOKIE, "")
-        public = {"/": "index.html", "/desk.js": "desk.js", "/desk.css": "desk.css", "/bank.js": "bank.js"}
+        public = {"/": "index.html", "/desk.js": "desk.js", "/desk.css": "desk.css", "/bank.js": "bank.js", "/periods.js": "periods.js"}
         if method == "GET" and path in public:
             return FileResponse(
                 Path(__file__).with_name("pilot_ui") / public[path],

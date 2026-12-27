@@ -4,7 +4,7 @@ Use invented data on one trusted computer. This pilot supports a staff member pr
 
 ## Start on Windows
 
-Run from the repository root on the `codex/ca360-bank-balances` branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
+Run from the repository root on the `codex/ca360-cross-period-review` branch with Python 3.12. Skip provisioning for accounts already created in the authenticated CSV Desk. The commands prompt for passwords. Give each person their own unique username. Firm names are case-sensitive.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -104,11 +104,43 @@ Each running balance must equal the previous balance plus credits less debits. A
 
 The four transaction exceptions contribute ₹500.00 in positive differences and −₹285.40 in negative differences. Adding the net movement difference to the opening gap explains the closing gap. Check the opening difference against the prior reconciliation. Transaction exception counts exclude balance gaps. Both can require attention even if the other is zero.
 
-The submitted balances are declarations in the normalized CSV. Check them against separate records and verify account ownership and coverage. A consistent arithmetic check does not prove completeness. Independent approval records a review with any remaining bank-versus-book differences visible. The extended CSV export adds running balances to bank rows and includes the control totals once on the first output row. The original format retains its version, evidence fingerprints and export layout. There is no automatic import of earlier periods.
+The submitted balances are declarations in the normalized CSV. Check them against separate records and verify account ownership and coverage. A consistent arithmetic check does not prove completeness. Independent approval records a review with any remaining bank-versus-book differences visible. The extended CSV export adds running balances to bank rows and includes the control totals once on the first output row. The original format retains its version, evidence fingerprints and export layout. Select earlier approved periods explicitly for a cross-month review.
 
 See [NCERT Accountancy, chapter 5](https://ncert.nic.in/textbook/pdf/keac105.pdf) for the bank reconciliation method and [TallyPrime reconciliation reports](https://help.tallysolutions.com/bank-recon-reports/) for source report context. The template and approval controls are CA360 pilot choices.
 
 Run `python -m pytest -q tests/test_bank.py tests/test_bank_balances.py tests/test_bank_pilot.py` and `python -m tests.pilot_browser` to check the matching rules, evidence controls and approval workflow.
+
+### Outstanding cheques and cross-month payments
+
+Use **Outstanding cheques and cross-month payments** in the authenticated pilot. Compare two to six consecutive months for a single assigned client and one exact bank ledger. Each month needs a separately approved Day Book and an approved bank comparison with balances. Select only one version of each month. Check bank and account ownership against the originals, especially if a ledger name is reused. Each comparison supports up to 24,000 source records across both sides and 24,000 voucher references.
+
+#### Try the year-end example
+
+1. Open **Practice with two months** and download the XML and CSV for each practice month. The same synthetic files are available here for [December vouchers](sample_data/synthetic_daybook_dec2026.xml), [December bank statement](sample_data/synthetic_bank_balances_dec2026.csv), [January vouchers](sample_data/synthetic_daybook_jan2027.xml) and [January bank statement](sample_data/synthetic_bank_balances_jan2027.csv).
+2. Choose December 2026 in the Day Book panel. Import its XML and submit its CSV against that saved import. Repeat for January 2027. An independent reviewer must inspect and approve each Day Book before approving its monthly comparison.
+3. Refresh the desk, select the two reports and choose **Compare selected months**. The preview rechecks the originals and leaves all items unchanged. Add the November 2026 balance example above to see another payment of ₹500 against voucher `C-01`.
+4. Inspect each item. **Cheques only** filters by explicit instrument information. Search for `000321` and expand it to compare the voucher number, ledger line and statement row. Filter by age to check older vouchers. The full review includes items hidden by these filters.
+
+| December item | Original signed outstanding | January evidence | Interpretation at 31 January 2027 |
+| --- | ---: | --- | --- |
+| Payment CH-101, cheque 000321 | −₹6,200 | JAN-01, CSV row 2 | One possible settlement. Confirm the actual instrument with the bank. |
+| Payment CH-102, cheque 000322 | −₹1,200 | No later voucher reference | Open, 31 days since posting |
+| Receipt R-221 | ₹2,000 | JAN-02, CSV row 3 | ₹700 remains if the proposed ₹1,300 allocation is confirmed. |
+
+The December opening gap was ₹14.60. December movements added ₹4,900 and January movements reduced the gap by ₹4,900. Both opening balances continue from the preceding month. The January closing gap is ₹14.60. The December payment against the earlier `C-01` remains in that month's statement even if November is outside the selected range.
+
+#### What the review establishes
+
+- The desk checks bank and book continuity separately. Even equal breaks on both sides block approval. Opening bank less books, plus the signed monthly movement differences and net breaks, must reproduce the final closing difference.
+- The worklist includes book-only items and partial cases with one identifiable voucher. Other cases remain in the monthly reviews. A later entry needs an explicit voucher reference, a compatible direction and an available bank-only row. Reused IDs, duplicate voucher or instrument numbers, multiple references and conflicting amounts require inspection. No amount-only inference, posting or automatic clearance occurs.
+- The pilot recognises a narrow synthetic XML layout. One direct ledger entry must carry a single `BANKALLOCATIONS.LIST` with `TRANSACTIONTYPE` equal to Cheque, an instrument number, a valid instrument date and an amount agreeing with the full credit to the named bank ledger. A cheque requires one later debit for the full amount. Unrecognised layouts can appear as ordinary postings. Validate the mapping against synthetic exports from the intended Tally installation.
+- Age is elapsed calendar days from the voucher date to the selected month-end. The bands are internal workload categories. They do not determine cheque validity. The table keeps gross payment and receipt amounts separate and never deducts suggested clearances.
+- **Submit cross-month review** saves the ordered source references, version and evidence fingerprint. Submitting the same selection again reopens its review. An independent reviewer who prepared none of the sources can inspect the worklist and record a decision with a note. If the period breaks, request evidence or reject the review and submit corrected monthly sources.
+- Under **Final decisions**, choose **Download outstanding items CSV**. Each inspection, approval and export rechecks the linked originals and fingerprints. Report rows distinguish monthly controls, book items, original and later statement evidence, and repeated ID warnings. Evidence can appear again under a warning. Use the book rows for original outstanding amounts and the first month row for overall differences. Never sum different record types. Approval records inspection only. Other reviews and the accounting records remain unchanged.
+
+See TallyHelp on [opening BRS](https://help.tallysolutions.com/bank-recon/bank-recon-setup/) and [bank allocation fields](https://help.tallysolutions.com/tally-prime/import-data/download-sample-excel-files-with-data-for-import/). The matching rules and input limits are CA360 pilot choices.
+
+Run `python -m pytest -q tests/test_bank_periods.py tests/test_bank_periods_pilot.py`, `python -m tests.pilot_browser` and `python -m tests.dual_desk_access` in an isolated checkout.
 
 ## Access and offboarding
 

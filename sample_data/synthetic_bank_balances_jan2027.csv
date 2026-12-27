@@ -1,0 +1,4 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs,running_balance,bank_opening,bank_closing,books_opening,books_closing
+JAN-01,2027-01-03,Practice bank,INR,6200.00,,CH-101,6914.60,13114.60,7864.60,8200.00,7850.00
+JAN-02,2027-01-05,Practice bank,INR,,1300.00,R-221,8214.60,,,,
+JAN-03,2027-01-10,Practice bank,INR,350.00,,JAN-10,7864.60,,,,

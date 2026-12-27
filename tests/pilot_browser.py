@@ -302,6 +302,108 @@ def exercise_balance_checks(staff, reviewer):
     expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
 
 
+def exercise_periods(staff, reviewer, other):
+    def reload(page):
+        page.locator("#refresh").click()
+        expect(page.locator("#refresh")).to_be_enabled()
+
+    def approve(card):
+        card.locator("select").select_option("APPROVE_DRAFT")
+        card.locator("textarea").fill("Checked synthetic monthly evidence.")
+        card.get_by_role("button", name="Record decision").click()
+        expect(card).to_have_count(0)
+        expect(reviewer.locator("#refresh")).to_be_enabled()
+
+    for month, suffix in (("2026-12", "dec2026"), ("2027-01", "jan2027")):
+        reload(staff)
+        staff.locator("#period-panel > summary").click()
+        staff.locator("#period-inputs details summary").click()
+        staff.locator("#period-example").select_option(month)
+        for button, name in (("period-xml", f"synthetic_daybook_{suffix}.xml"),
+                             ("period-csv", f"synthetic_bank_balances_{suffix}.csv")):
+            with staff.expect_download() as download:
+                staff.locator("#" + button).click()
+            assert download.value.path().read_bytes() == (SAMPLES / name).read_bytes()
+        staff.locator("#daybook > summary").click()
+        staff.locator("#tally-month").fill(month)
+        staff.locator("#tally-file").set_input_files(SAMPLES / f"synthetic_daybook_{suffix}.xml")
+        staff.get_by_role("button", name="Preview vouchers").click()
+        staff.locator("#tally-save").click()
+        expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
+        staff.locator("#bank-panel > summary").click()
+        option = staff.locator("#bank-book option").filter(has_text=month)
+        staff.locator("#bank-book").select_option(option.get_attribute("value"))
+        staff.locator("#bank-file").set_input_files(SAMPLES / f"synthetic_bank_balances_{suffix}.csv")
+        staff.get_by_role("button", name="Preview bank reconciliation").click()
+        staff.get_by_role("button", name="Submit bank reconciliation").click()
+        expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
+        reload(reviewer)
+        reviewer.locator("#filter").select_option("open")
+        cards = reviewer.locator("#reviews article").filter(has_text=month)
+        approve(cards.filter(has_text="Review Day Book"))
+        approve(cards.filter(has_text="Review bank reconciliation"))
+
+    reload(staff)
+    staff.locator("#period-panel > summary").click()
+    choices = staff.locator("#period-choices input")
+    expect(choices).to_have_count(3)
+    choices.first.check()
+    choices.last.check()
+    staff.locator("#period-preview").click()
+    expect(staff.locator("#status")).to_contain_text("consecutive month")
+    choices.nth(1).check()
+    staff.locator("#period-preview").click()
+    panel = staff.locator("#period-results")
+    expect(panel.locator(".bank-case")).to_have_count(4)
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    expect(panel).to_contain_text("Closing difference · ₹14.60")
+    panel.get_by_text("Ageing of original outstanding amounts", exact=True).click()
+    expect(panel.locator("table")).to_contain_text("₹7,400.00")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    panel.locator("[name=period_age]").select_option("61–90")
+    expect(panel.locator(".bank-case")).to_have_count(1)
+    panel.locator("[name=period_age]").select_option("all")
+    panel.locator("[name=period_status]").select_option("cheques")
+    expect(panel.locator(".bank-case")).to_have_count(2)
+    panel.get_by_role("searchbox").fill("000321")
+    panel.locator(".bank-case summary").click()
+    expect(panel).to_contain_text("JAN-01")
+    expect(panel).to_contain_text("Remaining if confirmed · ₹0.00")
+    choices.first.uncheck()
+    expect(panel).to_be_empty()
+    choices.first.check()
+    staff.locator("#period-preview").click()
+    panel.get_by_role("button", name="Submit cross-month review").click()
+    expect(staff.locator("#status")).to_contain_text("Cross-month review submitted")
+    reload(other)
+    expect(other.locator("#reviews")).not_to_contain_text("Review outstanding bank items")
+    reload(reviewer)
+    card = reviewer.locator("#reviews article").filter(has_text="Review outstanding bank items")
+    card.get_by_role("button", name="Inspect cross-month evidence").click()
+    proof = reviewer.locator("#period-results")
+    expect(proof).to_contain_text("Cheque 000322")
+    proof.locator(".bank-case").filter(has_text="R-221").locator("summary").click()
+    expect(proof).to_contain_text("Remaining if confirmed · ₹700.00")
+    proof.get_by_role("button", name="Close cross-month evidence").click()
+    expect(card.get_by_role("button", name="Inspect cross-month evidence")).to_be_focused()
+    approve(card)
+    reviewer.locator("#filter").select_option("closed")
+    with reviewer.expect_download() as report:
+        card.get_by_role("button", name="Download outstanding items CSV").click()
+    with report.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len([r for r in rows if r["record"] == "month"]) == 3
+    assert any(r["cheque"] == "'000322" and r["status"] == "open" for r in rows)
+    reload(staff)
+    staff.locator("#filter").select_option("closed")
+    staff.get_by_role("button", name="Inspect cross-month evidence").click()
+    expect(panel).to_contain_text("APPROVED")
+    staff.get_by_role("button", name="Inspect reconciliation").first.click()
+    expect(staff.locator("#bank-results")).to_contain_text("APPROVED")
+    staff.get_by_role("button", name="Inspect Day Book").first.click()
+    expect(staff.locator("#tally-results")).to_contain_text("Saved Day Book")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -430,6 +532,7 @@ def main():
                 exercise_daybook(staff, reviewer, other)
                 exercise_bank(staff, reviewer, other)
                 exercise_balance_checks(staff, reviewer)
+                exercise_periods(staff, reviewer, other)
                 exercise_financial(staff, reviewer)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
@@ -442,6 +545,8 @@ def main():
                 expect(staff.locator("#documents")).to_be_empty()
                 expect(staff.locator("#tally-results")).to_be_empty()
                 expect(staff.locator("#financial-results")).to_be_empty()
+                expect(staff.locator("#period-results")).to_be_empty()
+                expect(staff.locator("#period-choices")).to_be_empty()
                 expect(staff.locator("#bank-results")).to_be_empty()
                 expect(staff.locator("#bank-book option")).to_have_count(0)
                 reviewer.locator("#notices summary").click()
@@ -500,7 +605,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

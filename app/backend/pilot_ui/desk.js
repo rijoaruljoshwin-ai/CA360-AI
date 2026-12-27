@@ -22,6 +22,7 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  periodDesk.reset();
   bankDesk.reset();
   clearFinancial();
   $("financial-form").reset();
@@ -137,6 +138,7 @@ function renderReviews() {
       card.append(inspect);
     }
     if (r.bank_importer) bankDesk.addReview(card,r);
+    if (r.bank_period_review) periodDesk.addReview(card,r);
     if (r.reviewer_comment) card.append(node("p","Reviewer comment · " + r.reviewer_comment));
     if (r.updated_by) card.append(node("p","Last updated by " + r.updated_by,"meta"));
     if (!final(r) && session.role !== "staff" && r.submitted_by && r.submitted_by !== session.username) {
@@ -217,6 +219,7 @@ async function refresh() {
   const results = await api("findings" + query);
   reviews = rows.reviews;
   bankDesk.populate(reviews);
+  periodDesk.populate(reviews);
   findings = results.findings.filter(f => f.reconciliation_run_id);
   renderReviews();
   renderFindings();
