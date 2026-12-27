@@ -22,6 +22,9 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  clearFinancial();
+  $("financial-form").reset();
+  $("financial-panel").open = false;
   clearDayBook();
   $("tally-form").reset();
   $("daybook").open = false;
@@ -80,14 +83,14 @@ async function run(work) {
     document.querySelectorAll("button,select").forEach(el => el.disabled = false);
   }
 }
-async function api(path, body, download = false, previewId = null) {
+async function api(path, body, download = false, previewId = null, contentType = "application/xml") {
   const current = generation;
   const headers = session ? {"X-CA360-Session":session.context} : {};
   const options = {headers, cache:"no-store"};
   if (body !== undefined) {
     options.method = "POST";
     if (body instanceof Blob) {
-      headers["Content-Type"] = "application/xml";
+      headers["Content-Type"] = contentType;
       if (previewId) headers["X-CA360-Preview"] = previewId;
       options.body = body;
     } else if (body instanceof FormData) options.body = body;
@@ -200,6 +203,7 @@ async function refresh() {
   $("access").hidden = session.role !== "admin" || !id;
   $("import").hidden = session.role === "reviewer" || !id;
   $("daybook").hidden = !id || session.role === "reviewer";
+  $("financial-panel").hidden = !id;
   $("tally-form").hidden = session.role === "reviewer";
   $("export").hidden = !id;
   $("source-files").hidden = !id;
@@ -745,3 +749,143 @@ function inspectDayBook(id) {
     return "Opened saved Day Book.";
   });
 }
+
+let financialRevision = 0;
+function clearFinancial() {
+  financialRevision++;
+  $("financial-results").replaceChildren();
+}
+function financialAmount(value) {
+  if (value === null) return "Unavailable";
+  const negative = value.startsWith("-");
+  const [unit, fraction] = value.replace(/^-/, "").split(".");
+  return (negative ? "−" : "") + "₹" + BigInt(unit).toLocaleString("en-IN") + "." + fraction;
+}
+
+// Render one page at a time. Never place CSV strings into HTML.
+function financialPages(parent, rows, build, emptyMessage) {
+  const body = node("div");
+  const summary = node("p",null,"meta");
+  summary.setAttribute("role","status");
+  const controls = node("div",null,"row");
+  const previous = node("button","Previous rows","secondary");
+  const next = node("button","Next rows","secondary");
+  let start = 0;
+  const size = 20;
+  function render() {
+    body.replaceChildren(...rows.slice(start,start + size).map(build));
+    summary.textContent = rows.length ?
+      "Showing " + (start + 1) + "–" + Math.min(rows.length,start + size) + " of " + rows.length :
+      emptyMessage;
+    previous.hidden = start === 0;
+    next.hidden = start + size >= rows.length;
+  }
+  function page(step) {
+    start += step;
+    render();
+    summary.tabIndex = -1;
+    summary.focus({preventScroll:true});
+    summary.scrollIntoView({block:"start"});
+  }
+  previous.onclick = () => page(-size);
+  next.onclick = () => page(size);
+  controls.append(previous,next);
+  render();
+  parent.append(summary,body,controls);
+}
+function showFinancial(data) {
+  const out = $("financial-results");
+  out.replaceChildren();
+  const heading = node("h3",data.client_name + " · " + data.period);
+  heading.tabIndex = -1;
+  out.append(heading);
+  out.append(node("p",data.scope === "partial"
+    ? "Incomplete register. Totals exclude invalid or repeated IDs. Review all excluded rows."
+    : data.scope === "no_valid_rows" ? "No valid records. Amounts unavailable."
+    : "Totals cover this file only.","financial-warning"));
+  out.append(node("p","Accepted without warning " + data.counts.included +
+    " · Included with warnings " + data.counts.review + " · Excluded " + data.counts.excluded));
+  out.append(node("p","SHA-256 " + data.source_sha256 + " · Engine v" + data.version,"meta"));
+  const metrics = node("div",null,"financial-metrics");
+  for (const m of data.metrics) {
+    const item = node("details",null,"financial-metric");
+    item.append(node("summary",m.label + " · " + financialAmount(m.value)),node("p",m.formula,"meta"));
+    // Build detailed evidence only when requested; large imports remain responsive.
+    item.ontoggle = () => {
+      if (!item.open || item.querySelector(".financial-contributions")) return;
+      const parts = node("div",null,"financial-contributions");
+      financialPages(parts,m.contributions,p => node("p","CSV row " + p.row + " · " + financialAmount(p.amount)),
+        "No nonzero contributions.");
+      item.append(parts);
+    };
+    metrics.append(item);
+  }
+  out.append(metrics,node("h3","Source rows"));
+  const filters = node("div",null,"row");
+  const filter = field(filters,"Row status","select","financial_status");
+  for (const [id,label] of [["","All rows"],["review","Included with warnings"],["excluded","Excluded"],["included","Accepted without warning"]])
+    filter.add(new Option(label,id));
+  filter.value = data.counts.excluded ? "excluded" : data.counts.review ? "review" : "";
+  const rows = node("div");
+  function draw() {
+    rows.replaceChildren();
+    financialPages(rows,data.rows.filter(r => !filter.value || r.status === filter.value),r => {
+      const item = node("details",null,"voucher");
+      item.append(node("summary","Row " + r.row + " · " + (r.id || "Invalid ID") + " · " + r.status));
+      item.append(node("p",(r.kind || "Unknown type") + " · " + (r.date || "Invalid date") + " · " + (r.currency || "Unknown currency"),"meta"));
+      if (r.problems.length) item.append(node("p","Excluded: " + r.problems.map(words).join(" · ")));
+      if (r.warnings.length) item.append(node("p","Review: " + r.warnings.map(words).join(" · ")));
+      for (const [key,value] of Object.entries(r.amounts)) item.append(node("p",key.toUpperCase() + " · " + financialAmount(value)));
+      return item;
+    },"No rows match this status.");
+  }
+  filter.onchange = draw;
+  draw();
+  out.append(filters,rows,node("h3","Conclusions requiring further evidence"));
+  for (const [key,reason] of Object.entries(data.unavailable))
+    out.append(node("p",words(key) + " unavailable · " + reason));
+  out.append(node("h3","Official research references"));
+  for (const source of Object.values(data.sources)) {
+    const link = node("a",source.title);
+    link.href = source.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const entry = node("p");
+    entry.append(link,document.createTextNode(" · " + source.authority + " · Checked " + source.checked + "\n" + source.note));
+    out.append(entry);
+  }
+  const clear = node("button","Clear analysis","secondary");
+  clear.onclick = () => {
+    clearFinancial();
+    $("financial-form").reset();
+    $("financial-panel").querySelector("summary").focus();
+  };
+  out.append(clear);
+  heading.focus({preventScroll:true});
+  heading.scrollIntoView({block:"start"});
+}
+async function analyseFinancial(sample) {
+  clearFinancial();
+  const revision = financialRevision;
+  const client = $("client").value;
+  if (sample) {
+    $("financial-form").reset();
+    $("financial-month").value = "2026-04";
+  }
+  const period = $("financial-month").value;
+  const file = sample ? await api("financial/sample",undefined,true) : $("financial-file").files[0];
+  if (revision !== financialRevision || client !== $("client").value) return "Analysis cancelled.";
+  if (!file || (!sample && !file.name.toLowerCase().endsWith(".csv")) || !file.size || file.size > 2 * 1024 * 1024)
+    throw new Error("Choose a non-empty CSV up to 2 MiB.");
+  const result = await api("financial/analyse?" + new URLSearchParams({client_id:client,period}),file,false,null,"text/csv");
+  if (revision !== financialRevision || client !== $("client").value) return "Analysis cancelled.";
+  showFinancial(result);
+  return "Analysis ready. Nothing saved.";
+}
+$("financial-form").oninput = clearFinancial;
+$("financial-form").onsubmit = event => {event.preventDefault();run(() => analyseFinancial(false));};
+$("financial-sample").onclick = () => run(() => analyseFinancial(true));
+$("financial-download").onclick = () => run(async () => {
+  saveDownload(await api("financial/sample",undefined,true),"synthetic_financial_register_apr2026.csv");
+  return "Template downloaded.";
+});

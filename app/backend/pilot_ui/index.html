@@ -82,6 +82,20 @@
 <label>Filter announcements<input id="press-filter" type="search" placeholder="GST Council or corporate affairs"></label>
 <div id="press-list"></div>
 </details>
+<details id="financial-panel" hidden>
+<summary>Financial intelligence · Analyse register</summary>
+<p class="meta">Synthetic INR invoices only. Review recorded amounts and their source rows. No documents or conclusions are saved.</p>
+<form id="financial-form">
+<div class="row">
+<label>Register month<input id="financial-month" type="month" value="2026-04" required></label>
+<label>Normalized register CSV<input id="financial-file" type="file" accept=".csv" required></label>
+</div>
+<div class="row"><button>Analyse register</button>
+<button type="button" id="financial-sample" class="secondary">Try April 2026 register</button>
+<button type="button" id="financial-download" class="secondary">Download CSV template</button></div>
+</form>
+<div id="financial-results"></div>
+</details>
 <details id="daybook" hidden>
 <summary>Tally Day Book · Review vouchers</summary>
 <form id="tally-form">

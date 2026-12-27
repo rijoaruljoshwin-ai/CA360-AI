@@ -113,6 +113,44 @@ def exercise_daybook(staff, reviewer, other):
     expect(panel).to_contain_text("Saved Day Book")
 
 
+def exercise_financial(staff, reviewer):
+    staff.locator("#financial-panel summary").click()
+    staff.locator("#financial-sample").click()
+    panel = staff.locator("#financial-results")
+    expect(panel).to_contain_text("Net recorded sales base · ₹22,000.00")
+    expect(panel).to_contain_text("Difference of supplied bases · ₹13,000.00")
+    expect(panel).to_contain_text("Incomplete register")
+    expect(panel).to_contain_text("gst payable unavailable")
+    expect(panel.locator(".voucher")).to_have_count(2)
+    panel.locator(".financial-metric summary").first.click()
+    expect(panel.locator(".financial-contributions")).to_contain_text("CSV row 5 · −₹1,000.00")
+    panel.locator("[name=financial_status]").select_option("review")
+    expect(panel.locator(".voucher")).to_have_count(2)
+    panel.locator(".voucher summary").first.click()
+    expect(panel).to_contain_text("legacy tds reference after transition")
+    assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    staff.locator("#financial-month").fill("2026-05")
+    expect(panel).to_be_empty()
+    staff.locator("#financial-file").set_input_files(SAMPLES / "synthetic_financial_register_apr2026.csv")
+    staff.get_by_role("button", name="Analyse register", exact=True).click()
+    expect(panel).to_contain_text("No valid records")
+    staff.locator("#financial-month").fill("2026-04")
+    staff.get_by_role("button", name="Analyse register", exact=True).click()
+    expect(panel).to_contain_text("₹22,000.00")
+    with staff.expect_download() as saved:
+        staff.get_by_role("button", name="Download CSV template").click()
+    assert saved.value.path().read_bytes() == (SAMPLES / "synthetic_financial_register_apr2026.csv").read_bytes()
+    panel.get_by_role("button", name="Clear analysis").click()
+    expect(panel).to_be_empty()
+    expect(staff.locator("#financial-file")).to_have_value("")
+    reviewer.locator("#financial-panel summary").click()
+    reviewer.locator("#financial-sample").click()
+    expect(reviewer.locator("#financial-results")).to_contain_text("₹13,000.00")
+    reviewer.locator("#financial-results").get_by_role("button", name="Clear analysis").click()
+    staff.locator("#financial-sample").click()
+    expect(panel).to_contain_text("₹22,000.00")
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -239,6 +277,7 @@ def main():
                     and "Evidence checked." in content
                 )
                 exercise_daybook(staff, reviewer, other)
+                exercise_financial(staff, reviewer)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
                 expect(
@@ -249,6 +288,7 @@ def main():
                 expect(staff.locator("#reviews")).to_be_empty()
                 expect(staff.locator("#documents")).to_be_empty()
                 expect(staff.locator("#tally-results")).to_be_empty()
+                expect(staff.locator("#financial-results")).to_be_empty()
                 reviewer.locator("#notices summary").click()
                 expect(reviewer.locator("#checked")).to_contain_text("Saved")
                 reviewer.locator("#notice-filter").fill("153/2026")
@@ -305,7 +345,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

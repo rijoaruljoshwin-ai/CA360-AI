@@ -26,7 +26,7 @@ from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
-from app.routes import tally
+from app.routes import financial_intelligence, tally
 from app.security import assignments
 from app.security.scope import firm_scope
 from app.security.file_vault import DEFAULT_KEY, load_key, prepare_installation, scoped_files
@@ -74,6 +74,7 @@ ROUTES = {
             "/api/reports/{report_id}/download",
             "/api/activity",
             "/api/tally/documents/{doc_id}",
+            "/api/financial/sample",
             "/api/regulations",
             "/api/regulatory/updates",
         ),
@@ -94,7 +95,7 @@ ROUTES = {
             "/api/findings/{finding_id}/notes",
         ),
         REVIEW: ("/api/reviews/{review_id}/decision",),
-        ALL: ("/api/reports/generate",),
+        ALL: ("/api/reports/generate", "/api/financial/analyse"),
         ADMIN: (
             "/api/clients",
             "/api/clients/{client_id}/select",
@@ -142,6 +143,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
     api.state.security = store
     api.state.preview_key = secrets.token_bytes(32)
     api.include_router(tally.router)
+    api.include_router(financial_intelligence.router)
     assignments.initialize_access(store)
     feed = NoticeFeed()
     press = PressFeed()

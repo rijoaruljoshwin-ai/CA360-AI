@@ -45,3 +45,8 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .voucher-reasons{font-weight:600}
 #daybook [hidden]{display:none}
 @media(max-width:500px){.tally-stats>div{padding:6px;font-size:13px}.voucher-status{display:block;width:fit-content;margin:6px 0 0}.voucher-totals{font-size:14px}}
+#financial-panel[hidden],#financial-panel [hidden]{display:none}
+#financial-results h3,#financial-results [role=status]{scroll-margin-top:84px}
+.financial-warning{font-weight:600;color:#794700}
+.financial-metric{padding:12px;margin:8px 0}
+.financial-contributions p{margin:6px 0}
