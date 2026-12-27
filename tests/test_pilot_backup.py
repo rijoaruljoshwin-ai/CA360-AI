@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 
@@ -72,7 +73,18 @@ def test_recover_two_initialized_desks(tmp_path):
     from tests.dual_desk_access import exercise
 
     root = tmp_path / "original"
-    exercise(root, 0)
+    from app.security.file_vault import FileVault, prepare_installation, VaultError
+
+    key = os.urandom(32)
+    exercise(root, 0, file_key=key)
+    store = secure.Security(root)
+    actor = store.session(store.login("worker", PASSWORD))
+    backend = store.database(actor).parent / "backend"
+    doc = backend / "uploads" / "backup-proof.csv"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    original = b"synthetic invoice contents"
+    vault = FileVault(backend, actor["firm"], key)
+    vault.write(doc, "uploads", original)
     archive = tmp_path / "snapshot"
     backup(root, archive, PASSWORD)
     root.rename(tmp_path / "retained")
@@ -82,3 +94,7 @@ def test_recover_two_initialized_desks(tmp_path):
     assert store.csv_clients(actor) == []
     assert store.database(actor).is_file()
     assert (store.database(actor).parent / "backend/workspace.sqlite3").is_file()
+    assert prepare_installation(root, key) == 1
+    assert FileVault(backend, actor["firm"], key).read(doc, "uploads") == original
+    with pytest.raises(VaultError):
+        prepare_installation(root, os.urandom(32))

@@ -26,7 +26,7 @@ function clearRows() {
   $("ask").reset();
   $("guidance").replaceChildren();
   reviews = []; findings = [];
-  for (const id of ["reviews","findings","events"]) $(id).replaceChildren();
+  for (const id of ["reviews","findings","events","documents"]) $(id).replaceChildren();
   const month = $("compare").elements.period.value;
   $("compare").reset();
   $("compare").elements.period.value = month;
@@ -34,6 +34,7 @@ function clearRows() {
 function lock() {
   generation++;
   $("access").open = false;
+  $("source-files").open = false;
   $("notices").open = false;
   $("notice-filter").value = "";
   $("notice-list").replaceChildren();
@@ -173,6 +174,7 @@ async function refresh() {
   $("access").hidden = session.role !== "admin" || !id;
   $("import").hidden = session.role === "reviewer" || !id;
   $("export").hidden = !id;
+  $("source-files").hidden = !id;
   if (!id) return "No active clients assigned. Ask your administrator, then select Refresh.";
   if (session.role === "admin" && $("access").open) await loadMembers();
   const query = "?client_id=" + encodeURIComponent(id);
@@ -182,8 +184,44 @@ async function refresh() {
   findings = results.findings.filter(f => f.reconciliation_run_id);
   renderReviews();
   renderFindings();
+  if ($("source-files").open) await loadDocuments();
   if (session.role === "admin" && $("audit").open) await audit();
 }
+function saveDownload(blob, filename) {
+  const link = node("a");
+  link.download = filename;
+  link.href = URL.createObjectURL(blob);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),30000);
+}
+async function loadDocuments() {
+  const id = $("client").value;
+  if (!session || !id) return;
+  const result = await api("documents?metadata_only=true&client_id=" + encodeURIComponent(id));
+  const list = $("documents");
+  list.replaceChildren();
+  for (const doc of result.documents) {
+    const item = node("article");
+    item.append(node("h3",doc.filename),node("p",doc.period + " · " + doc.status,"meta"));
+    if (doc.original_registered) {
+      const button = node("button","Download original","secondary");
+      button.setAttribute("aria-label","Download original " + doc.filename);
+      button.onclick = () => run(async () => {
+        const blob = await api("documents/" + encodeURIComponent(doc.id) + "/download",undefined,true);
+        saveDownload(blob,doc.filename);
+        return "Original downloaded. Protect the local copy.";
+      });
+      item.append(button);
+    } else {
+      item.append(node("p","No original file registered.","meta"));
+    }
+    list.append(item);
+  }
+  if (!list.childElementCount) list.append(node("p","No documents registered."));
+}
+$("source-files").ontoggle = () => {
+  if ($("source-files").open && session) run(loadDocuments);
+};
 async function audit() {
   const data = await api("security/audit");
   $("events").replaceChildren(...data.events.map(e => node("p",[
@@ -259,11 +297,7 @@ $("report").onsubmit = event => {
     const report = await api("reports/generate", {client_id:$("client").value,
       period,report_type:"REVIEW_SUMMARY",format:"CSV"});
     const blob = await api("reports/" + encodeURIComponent(report.report_id) + "/download",undefined,true);
-    const link = node("a");
-    link.download = "CA360-reviews-" + period + "-" + report.report_id + ".csv";
-    link.href = URL.createObjectURL(blob);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href),30000);
+    saveDownload(blob,"CA360-reviews-" + period + "-" + report.report_id + ".csv");
     return "Review CSV prepared for " + period + ".";
   });
 };

@@ -58,13 +58,19 @@
 <details id="import">
 <summary>Compare purchase register with GSTR-2B</summary>
 <form id="compare">
+<p class="meta">CSV or XLSX. Use one invoice table with invoice number, supplier and taxable value. For Excel, select the data worksheet and save values.</p>
 <div class="row">
 <label>Tax period<input type="month" name="period" required value="2026-11"></label>
-<label>Purchase register<input type="file" name="books" required accept=".csv"></label>
-<label>GSTR-2B<input type="file" name="tax" required accept=".csv"></label>
+<label>Purchase register<input type="file" name="books" required accept=".csv,.xlsx"></label>
+<label>GSTR-2B<input type="file" name="tax" required accept=".csv,.xlsx"></label>
 </div>
 <button>Run reconciliation</button>
 </form>
+</details>
+<details id="source-files">
+<summary>Source documents</summary>
+<p class="meta">Original uploads are encrypted on disk. Downloaded copies need separate protection.</p>
+<div id="documents"></div>
 </details>
 <h1>Review queue</h1>
 <label>Show<select id="filter"><option value="open">Awaiting a decision</option><option value="closed">Final decisions</option><option value="all">All reviews</option></select></label>

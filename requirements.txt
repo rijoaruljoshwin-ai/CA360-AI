@@ -13,3 +13,5 @@ pdfplumber==0.11.4
 reportlab==4.3.1
 requests==2.32.3
 adaption==0.21.0
+cryptography==51.0.1
+defusedxml==0.7.1

@@ -7,7 +7,8 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
-from app.security.scope import actor, file_within
+from app.security.scope import actor, file_within, workspace
+from app.security.file_vault import read_file
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -468,6 +469,8 @@ def generate_report_route(body: ReportGenerateRequest):
     except ValueError as exc:
         msg = str(exc)
         raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except OSError as exc:
+        raise HTTPException(503, "Report storage unavailable.") from exc
     return {
         "report_id": record["id"],
         "client_id": record["client_id"],
@@ -498,8 +501,14 @@ def download_report_route(report_id: str):
         raise HTTPException(status_code=404, detail="Generated report file missing.")
     media = "text/csv" if fmt == "CSV" else "application/pdf"
     ext = "csv" if fmt == "CSV" else "pdf"
+    if workspace() is not None and file_path != workspace() / "reports" / f"{report_id}.{ext}":
+        raise HTTPException(404, "Generated report file missing.")
+    try:
+        content = read_file(file_path, "reports")
+    except OSError as exc:
+        raise HTTPException(503, "Stored report unavailable. Check recovery.") from exc
     return Response(
-        content=file_path.read_bytes(),
+        content=content,
         media_type=media,
         headers={"Content-Disposition": f'attachment; filename="{report_id}.{ext}"'},
     )

@@ -12,8 +12,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username prep-a --role staff
 .\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username review-a --role reviewer
 .\.venv\Scripts\python.exe csv-desk/secure.py provision --firm "Practice A" --username admin-a --role admin
+# First launch only: create and separately protect the file key.
+.\.venv\Scripts\python.exe -m app.security.file_vault init-key
 .\.venv\Scripts\python.exe -m app.backend.tenant_pilot
 ```
+
+If upgrading an existing pilot, stop both desks and follow [file encryption and migration](PILOT-FILE-VAULT.md) before launch. Skip key creation if the original key already exists.
 
 Open http://127.0.0.1:43170 in a dedicated browser profile. Keep other local HTTP services off while testing. Loopback cookies can be sent to other ports on the same host. Stop the app with Ctrl+C. The old demo, hosted API and React app do not acquire these controls automatically.
 
@@ -27,11 +31,12 @@ This control is specific to the authenticated GST desk on port 43170. The [authe
 
 ## Walk through a review
 
-1. Sign in as prep-a, choose the practice client with ID c1 and expand the comparison panel. Use November 2026 and the two files in sample_data named purchase_register_nov2026.csv and gstr2b_export_nov2026.csv.
+1. Sign in as prep-a, choose the practice client with ID c1 and expand the comparison panel. Use November 2026 and the two CSV files in sample_data named purchase_register_nov2026.csv and gstr2b_export_nov2026.csv.
 2. Expect two exceptions. Inspect invoice, source row, values and run ID. Enter the proposed action and draft for one finding. Submit once. If a second tab submits the same finding, refresh to see the existing open review.
 3. Sign out. As review-a, select the same client and check the evidence. Enter a note and choose a decision. A request for evidence or correction stays open. A final decision cannot be changed through the desk. The authenticated upload route requires both source files and rejects the demo flag for direct reconciliation. Use the separate demo for generated examples. The selected tax month determines the financial year for new uploads and runs. A corrected reconciliation creates a new run. Older reviews remain in history.
 4. Open Final decisions and download the monthly review CSV. Check the review ID, preparer, reviewer and note. The export includes the selected client's reviews for the selected month, including any legacy entries. Only authenticated decisions have verified attribution. Protect downloaded files separately.
-5. As admin-a, inspect the latest 100 security events. To test separation, provision a different firm. Both firms start with synthetic examples, so use a unique draft to check separation.
+5. Open Source documents to download a preserved original file. Compare it with the imported source. The seeded demonstration documents have no registered original.
+6. As admin-a, inspect the latest 100 security events. To test separation, provision a different firm. Both firms start with synthetic examples, so use a unique draft to check separation.
 
 ## Access and offboarding
 
@@ -47,7 +52,7 @@ The trusted machine operator can run any of the following commands separately. R
 
 ## Data and recovery
 
-The default root is ~/.ca360-secure-pilot. For a separate test root supply --data-dir PATH before the operator subcommand and after the tenant_pilot module name. The identity database and security events are shared. The two workspaces keep separate business records. Each firm's backend database, uploads and generated reports are under firms/&lt;internal-id&gt;/backend. Use a new test root for a clean trial. No old demo data is imported.
+The default root is ~/.ca360-secure-pilot. For a separate test root supply --data-dir PATH before the operator subcommand and after the tenant_pilot module name. The identity database and security events are shared. The GST pilot now requires its original file key. Uploaded originals and stored CSV/PDF report files are encrypted with separate derived keys for each firm. See [key management and offline migration](PILOT-FILE-VAULT.md) and [backup recovery](PILOT-RECOVERY.md). The two workspaces keep separate business records. Each firm's backend database, uploads and generated reports are under firms/&lt;internal-id&gt;/backend. Use a new test root for a clean trial. No old demo data is imported.
 
 A failed audit attempt prevents the business operation. A failed outcome write can follow a successful business commit. Refresh before retrying. Uploads and reconciliation are separate requests. An earlier upload can persist if the next step fails. Do not infer that an exported file reached a recipient from an HTTP success event.
 
@@ -66,7 +71,7 @@ The endurance test re-creates the application over the same temporary databases.
 
 ## Before accepting private records
 
-Keep the service on loopback. The pilot seeds sample data. Local storage is unencrypted and the operator can edit the audit database. A firm still needs secure hosting, TLS, identity management with MFA, independent verification of access policies, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
+Keep the service on loopback. The pilot seeds sample data. SQLite contents, extracted invoice data, identity records, JSON report payloads, upload temporary files, and the CSV Desk working data remain unencrypted by this module. The local operator can edit the audit database. File encryption does not make the pilot suitable for confidential records. A firm still needs secure hosting, TLS, identity management with MFA, independent verification of access policies, protected backups and restore testing, independent audit retention, privacy review and validation against representative accounting exports. The application does not certify GST treatment or prove that a reviewer is a licensed CA.
 
 ## Ask CA360 · Indian tax reference
 

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.backend.tenant_pilot import COOKIE, create_pilot
 from app.database import db
 from app.security.scope import firm_scope
+from app.security.file_vault import MAGIC, FileVault
 
 ORIGIN = "http://127.0.0.1:43170"
 PASSWORD = "synthetic-pilot-password"
@@ -27,7 +28,8 @@ class TenantPilotTests(unittest.TestCase):
             os.environ, {"DATABASE_URL": f"sqlite:///{cls.root / 'legacy.db'}"}
         )
         cls.env.start()
-        cls.app = create_pilot(cls.root / "identity")
+        cls.file_key = os.urandom(32)
+        cls.app = create_pilot(cls.root / "identity", file_key=cls.file_key)
         cls.store = cls.app.state.security
         cls.clients = {}
         for firm, user, role in [
@@ -194,6 +196,16 @@ class TenantPilotTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         run_id = res.json()["run_id"]
         self.assertEqual(res.json()["summary"]["total_exceptions"], 2)
+        original_blob = paths[0].read_bytes()
+        try:
+            paths[0].write_bytes(original_blob[:-1] + bytes([original_blob[-1] ^ 1]))
+            blocked = staff.post("/api/reconcile/gst", json={
+                "client_id": cid, "period": "Nov 2026",
+                "purchase_document_id": doc_ids[0], "gstr2b_document_id": doc_ids[1],
+            })
+            self.assertEqual(blocked.status_code, 503)
+        finally:
+            paths[0].write_bytes(original_blob)
         self.assertEqual(beta.get("/api/reconcile/" + run_id).status_code, 404)
         self.assertEqual(
             beta.post(
@@ -285,11 +297,88 @@ class TenantPilotTests(unittest.TestCase):
         root = self.store.database(actor).parent / "backend"
         self.assertTrue(all(p.is_relative_to(root / "uploads") for p in paths))
         report_file = root / "reports" / (rep.json()["report_id"] + ".csv")
-        self.assertEqual(report_file.read_bytes(), reviewer.get(url).content)
-        self.assertNotIn(
-            "Private practice client", report_file.read_text(encoding="utf-8")
-        )
+        vault = FileVault(root, actor["firm"], self.file_key)
+        self.assertTrue(report_file.read_bytes().startswith(MAGIC))
+        self.assertEqual(vault.read(report_file, "reports"), reviewer.get(url).content)
+        self.assertNotIn("Private practice client", reviewer.get(url).text)
+        for doc_id, path, sample in zip(doc_ids, paths, ("purchase_register_nov2026.csv", "gstr2b_export_nov2026.csv")):
+            original = (ROOT / "sample_data" / sample).read_bytes()
+            self.assertTrue(path.read_bytes().startswith(MAGIC))
+            self.assertNotEqual(path.read_bytes(), original)
+            self.assertEqual(vault.read(path, "uploads"), original)
+            endpoint = f"/api/documents/{doc_id}/download"
+            download = reviewer.get(endpoint)
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, original)
+            self.assertEqual(download.headers["cache-control"], "no-store")
+            self.assertIn("attachment", download.headers["content-disposition"])
+            self.assertEqual(beta.get(endpoint).status_code, 404)
         self.assertFalse((self.root / "legacy.db").exists())
+
+    def test_file_download_scope_tampering_and_duplicate(self):
+        admin = self.client("alpha-admin")
+        staff = self.client("alpha-staff")
+        beta = self.client("beta-admin")
+        cid = "file-vault-private"
+        self.assertEqual(admin.post("/api/clients", json={"id": cid, "name": "Private file sample"}).status_code, 201)
+        source = b"invoice_no,supplier_name,taxable_value\nVAULT-1,Example,120.01\n"
+        data = {"client_id": cid, "period": "2026-11", "document_category": "PURCHASE_REGISTER"}
+
+        def upload():
+            return admin.post("/api/documents/upload", data=data, files={"file": ("private.csv", source)})
+
+        result = upload()
+        self.assertEqual(result.status_code, 200, result.text)
+        doc = result.json()["document"]
+        endpoint = "/api/documents/" + doc["id"] + "/download"
+        self.assertEqual(staff.get(endpoint).status_code, 404)
+        self.assertEqual(beta.get(endpoint).status_code, 404)
+        with TestClient(self.app, base_url=ORIGIN) as guest:
+            self.assertEqual(guest.get(endpoint).status_code, 401)
+        self.assertEqual(admin.get(endpoint).content, source)
+        metadata = admin.get("/api/documents", params={"client_id": cid, "metadata_only": True}).json()["documents"]
+        self.assertEqual(metadata[0]["original_registered"], True)
+        self.assertNotIn("storage_path", metadata[0])
+        self.assertNotIn("extracted", metadata[0])
+        dupe = upload()
+        self.assertEqual(dupe.status_code, 200)
+        self.assertEqual(dupe.json()["document"]["id"], doc["id"])
+
+        path = Path(doc["storage_path"])
+        ciphertext = path.read_bytes()
+        try:
+            path.write_bytes(ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]))
+            self.assertEqual(admin.get(endpoint).status_code, 503)
+            self.assertEqual(upload().status_code, 503)
+            self.assertEqual(staff.get(endpoint).status_code, 404)
+        finally:
+            path.write_bytes(ciphertext)
+        self.assertEqual(admin.get(endpoint).content, source)
+        self.assertEqual(admin.delete("/api/documents/" + doc["id"]).status_code, 200)
+        self.assertFalse(path.exists())
+        self.assertEqual(admin.get(endpoint).status_code, 404)
+
+    def test_report_storage_and_tampering(self):
+        admin = self.client("beta-admin")
+        actor = self.store.session(admin.cookies.get(COOKIE))
+        root = self.store.database(actor).parent / "backend"
+        for fmt, magic in (("CSV", b"CA360 AI Report"), ("PDF", b"%PDF")):
+            result = admin.post("/api/reports/generate", json={
+                "client_id": "c1", "report_type": "GST_RECONCILIATION",
+                "format": fmt, "period": "2026-11",
+            })
+            self.assertEqual(result.status_code, 200, result.text)
+            report = result.json()
+            path = root / "reports" / (report["report_id"] + "." + fmt.lower())
+            blob = path.read_bytes()
+            self.assertTrue(blob.startswith(MAGIC))
+            self.assertTrue(admin.get(report["download_url"]).content.startswith(magic))
+            try:
+                path.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+                self.assertEqual(admin.get(report["download_url"]).status_code, 503)
+            finally:
+                path.write_bytes(blob)
+            self.assertTrue(admin.get(report["download_url"]).content.startswith(magic))
 
     def test_independent_decision_and_racing_reviewers(self):
         admin = self.client("alpha-admin")
@@ -520,7 +609,7 @@ class TenantPilotTests(unittest.TestCase):
             )
             self.grant("c1", username)
             self.grant("c1", username)
-            restarted = create_pilot(self.root / "identity")
+            restarted = create_pilot(self.root / "identity", file_key=self.file_key)
             with TestClient(
                 restarted,
                 base_url=ORIGIN,

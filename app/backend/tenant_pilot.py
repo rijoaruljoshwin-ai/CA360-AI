@@ -26,6 +26,7 @@ from app.backend.main import app as legacy
 from app.database import db
 from app.security import assignments
 from app.security.scope import firm_scope
+from app.security.file_vault import DEFAULT_KEY, load_key, prepare_installation, scoped_files
 
 # Reuse the identical security implementation shipped in the standalone CSV Desk.
 # The static path is repository-owned; never import from a request-controlled path.
@@ -54,6 +55,7 @@ ROUTES = {
             "/api/clients/{client_id}/missing-documents",
             "/api/documents",
             "/api/documents/{doc_id}",
+            "/api/documents/{doc_id}/download",
             "/api/reconcile/{run_id}",
             "/api/reconcile/{run_id}/findings",
             "/api/reconciliation/demo",
@@ -120,7 +122,9 @@ def response(status, message):
     )
 
 
-def create_pilot(data_dir=DEFAULT, port=PORT):
+def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
+    data_dir = Path(data_dir)
+    prepare_installation(data_dir, file_key)
     store = identity.Security(data_dir)
     api = FastAPI(
         title="CA360 authenticated synthetic API pilot",
@@ -302,6 +306,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT):
             )
             with (
                 firm_scope(root, actor["username"]),
+                scoped_files(root, actor["firm"], file_key),
                 assignments.restrict(allowed_clients),
             ):
                 try:
@@ -369,8 +374,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT)
+    parser.add_argument("--key-file", type=Path, default=DEFAULT_KEY)
     args = parser.parse_args()
-    uvicorn.run(create_pilot(args.data_dir), host=HOST, port=PORT, access_log=False)
+    try:
+        key = load_key(args.key_file, args.data_dir)
+        pilot = create_pilot(args.data_dir, file_key=key)
+    except OSError as exc:
+        parser.exit(1, f"Pilot storage unavailable: {exc}\n")
+    uvicorn.run(pilot, host=HOST, port=PORT, access_log=False)
 
 
 if __name__ == "__main__":

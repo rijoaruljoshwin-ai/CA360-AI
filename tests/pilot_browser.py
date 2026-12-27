@@ -1,5 +1,6 @@
 """Optional end-to-end Chromium check. Uses temporary credentials and two firms."""
 
+import csv
 import os
 import socket
 import time
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 import uvicorn
+from openpyxl import Workbook
 from playwright.sync_api import expect, sync_playwright
 
 from app.backend.tenant_pilot import create_pilot
@@ -32,7 +34,7 @@ def main():
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        app = create_pilot(Path(tmp), port)
+        app = create_pilot(Path(tmp), port, file_key=os.urandom(32))
         for firm, user, role in [
             ("Alpha", "principal", "admin"),
             ("Alpha", "clerk", "staff"),
@@ -93,9 +95,16 @@ def main():
                 staff.locator("[name=books]").set_input_files(
                     SAMPLES / "purchase_register_nov2026.csv"
                 )
-                staff.locator("[name=tax]").set_input_files(
-                    SAMPLES / "gstr2b_export_nov2026.csv"
-                )
+                workbook = Workbook()
+                sheet = workbook.active
+                sheet.title = "GSTR-2B"
+                with (SAMPLES / "gstr2b_export_nov2026.csv").open(newline="", encoding="utf-8") as source:
+                    for row in csv.reader(source):
+                        sheet.append(row)
+                tax_file = Path(tmp) / "gstr2b_export_nov2026.xlsx"
+                workbook.save(tax_file)
+                workbook.close()
+                staff.locator("[name=tax]").set_input_files(tax_file)
                 staff.get_by_text("Run reconciliation", exact=True).click()
                 expect(staff.locator("#status")).to_contain_text("Exceptions found 2")
                 assert staff.evaluate(
@@ -117,6 +126,16 @@ def main():
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
                 reviewer = page_for("partner", 1280)
+                reviewer.locator("#source-files summary").click()
+                with reviewer.expect_download() as original:
+                    reviewer.get_by_role("button", name="Download original purchase_register_nov2026.csv").click()
+                assert original.value.path().read_bytes() == (SAMPLES / "purchase_register_nov2026.csv").read_bytes()
+                other.locator("#source-files summary").click()
+                expect(other.locator("#documents")).to_contain_text("No original file registered.")
+                expect(other.get_by_role("button", name="Download original purchase_register_nov2026.csv")).to_have_count(0)
+                with reviewer.expect_download() as excel:
+                    reviewer.get_by_role("button", name="Download original gstr2b_export_nov2026.xlsx").click()
+                assert excel.value.path().read_bytes() == tax_file.read_bytes()
                 card = reviewer.locator("#reviews article").filter(has_text=draft)
                 card.locator("select").select_option("APPROVE_DRAFT")
                 card.locator("textarea").fill("Evidence checked.")
@@ -143,6 +162,7 @@ def main():
                 staff.locator("#refresh").click()
                 expect(staff.locator("#login")).to_be_visible()
                 expect(staff.locator("#reviews")).to_be_empty()
+                expect(staff.locator("#documents")).to_be_empty()
                 reviewer.locator("#notices summary").click()
                 expect(reviewer.locator("#checked")).to_contain_text("Saved")
                 reviewer.locator("#notice-filter").fill("153/2026")
@@ -166,6 +186,7 @@ def main():
                 expect(reviewer.locator("#login")).to_be_visible()
                 expect(reviewer.locator("#reviews")).to_be_empty()
                 expect(reviewer.locator("#guidance")).to_be_empty()
+                expect(reviewer.locator("#documents")).to_be_empty()
                 switched.locator("#logout").click()
                 expect(switched.locator("#login")).to_be_visible()
                 # Return to the original firm and verify an explicit sign-out too.
@@ -175,7 +196,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: reconciliation, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

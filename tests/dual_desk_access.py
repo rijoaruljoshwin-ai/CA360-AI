@@ -1,6 +1,7 @@
 """Integration/soak exercise with one identity store, two desks, and independent grants."""
 
 import argparse
+import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -20,8 +21,8 @@ PASSWORD = "temporary-test-password"
 GST = "http://127.0.0.1:43170"
 
 
-def exercise(root, minutes):
-    pilot = create_pilot(root)
+def exercise(root, minutes, *, file_key=None):
+    pilot = create_pilot(root, file_key=file_key if file_key is not None else os.urandom(32))
     for user, role in [("owner", "admin"), ("worker", "staff")]:
         pilot.state.security.provision("Sample", user, role, PASSWORD)
     with secure.server_for(root, 0) as server:

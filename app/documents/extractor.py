@@ -9,6 +9,7 @@ import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
+from zipfile import ZipFile
 
 GSTIN_REGEX = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 INV_REGEX = re.compile(r"\bINV[-_/]?\d{2,6}\b", re.IGNORECASE)
@@ -35,6 +36,13 @@ _PERIOD_KEYS = ("period", "tax_period", "return_period")
 _IMS_KEYS = ("ims_status", "ims")
 
 PAISE_FACTOR = Decimal("100")
+# Bound compressed workbook parsing for the local pilot. Reject rather than
+# silently truncate. Row limit includes headings/blank physical rows.
+XLSX_EXPANDED_LIMIT = 32 * 1024 * 1024
+XLSX_MEMBER_LIMIT = 1000
+XLSX_ROW_LIMIT = 20_001
+XLSX_COLUMN_LIMIT = 128
+XLSX_CELL_LIMIT = 500_000
 
 
 def compute_sha256(content: bytes) -> str:
@@ -203,13 +211,28 @@ def _extract_tabular_rows(
 
 def _extract_excel_rows(content: bytes) -> Tuple[List[Dict[str, Any]], List[str], List[str], str, Optional[str]]:
     try:
-        from openpyxl import load_workbook
+        from openpyxl import DEFUSEDXML, load_workbook
 
-        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        if not DEFUSEDXML:
+            return [], [], [], "", "Excel XML protection unavailable. Install the required dependencies."
+        with ZipFile(io.BytesIO(content)) as container:
+            entries = container.infolist()
+            if len(entries) > XLSX_MEMBER_LIMIT or sum(item.file_size for item in entries) > XLSX_EXPANDED_LIMIT:
+                return [], [], [], "", "Excel file exceeds the expanded workbook limit."
+        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)
         try:
             ws = wb.active
             sheet_name = ws.title
-            all_rows = list(ws.iter_rows(values_only=True))
+            # Exporters sometimes declare inaccurate used ranges. Inspect the
+            # actual worksheet and bound the scan without returning partial rows.
+            ws.reset_dimensions()
+            all_rows = []
+            cells = 0
+            for physical_row, values in enumerate(ws.iter_rows(values_only=True), start=1):
+                cells += len(values)
+                if (physical_row > XLSX_ROW_LIMIT or len(values) > XLSX_COLUMN_LIMIT or cells > XLSX_CELL_LIMIT):
+                    return [], [], [], "", "Excel worksheet exceeds the row, column or cell limit."
+                all_rows.append(values)
         finally:
             wb.close()
     except Exception as exc:

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from pathlib import Path
-from app.security.scope import actor, directory, file_within
+from app.security.scope import actor, directory, file_within, workspace
+from app.security.file_vault import read_file, write_file
 from app.routes.tax_period import financial_year as period_year
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_max_upload_bytes
@@ -99,7 +103,10 @@ def _store_upload_safely(client_id: str, doc_id: str, safe_name: str, content: b
     client_dir = directory("uploads", UPLOADS_DIR) / clean_cid
     client_dir.mkdir(parents=True, exist_ok=True)
     target = client_dir / f"{doc_id}_{clean_name}"
-    target.write_bytes(content)
+    try:
+        write_file(target, "uploads", content)
+    except OSError as exc:
+        raise HTTPException(503, "Document storage unavailable.") from exc
     return str(target)
 
 
@@ -227,10 +234,19 @@ def select_active_client(client_id: str):
 
 @router.get("/documents")
 @router.get("/api/documents")
-def get_documents(client_id: Optional[str] = None, period: Optional[str] = None):
+def get_documents(client_id: Optional[str] = None, period: Optional[str] = None, metadata_only: bool = False):
     require_client(client_id)
     db.ensure_initialized()
-    return {"documents": db.list_documents(client_id=client_id, period=period)}
+    docs = db.list_documents(client_id=client_id, period=period)
+    if metadata_only:
+        docs = [
+            {
+                **{key: doc[key] for key in ("id", "client_id", "filename", "period", "status")},
+                "original_registered": bool(doc.get("storage_path")),
+            }
+            for doc in docs
+        ]
+    return {"documents": docs}
 
 
 @router.get("/api/documents/{doc_id}")
@@ -241,6 +257,36 @@ def get_document_detail(doc_id: str):
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     return {"document": doc, "invoices": db.list_invoices_for_document(doc_id)}
+
+
+def verified_original(doc: Dict[str, Any], *, missing_status: int = 503) -> bytes:
+    path = Path(doc.get("storage_path") or "")
+    if not file_within(path, "uploads") or not path.is_file():
+        raise HTTPException(missing_status, "Original file unavailable.")
+    try:
+        content = read_file(path, "uploads")
+    except OSError as exc:
+        raise HTTPException(503, "Stored original unavailable. Check recovery.") from exc
+    if hashlib.sha256(content).hexdigest() != doc["file_hash"]:
+        raise HTTPException(503, "Original file failed verification.")
+    return content
+
+
+@router.get("/api/documents/{doc_id}/download")
+def download_original_document(doc_id: str):
+    # This original-file endpoint is exclusive to the authenticated pilot.
+    if workspace() is None:
+        raise HTTPException(404, "Document unavailable.")
+    require_record(db.get_document, doc_id)
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(404, "Original file unavailable.")
+    content = verified_original(doc, missing_status=404)
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(doc["filename"], safe="")},
+    )
 
 
 @router.delete("/api/documents/{doc_id}")
@@ -320,6 +366,8 @@ async def upload_and_check_document(
         canonical_status = _canonical_doc_status(extracted, validation, is_dup=dup_doc is not None)
 
         if dup_doc:
+            if workspace() is not None:
+                verified_original(dup_doc)
             doc_record = {
                 **dup_doc,
                 "flags": validation["flags"],
@@ -327,7 +375,7 @@ async def upload_and_check_document(
                 "canonical_status": canonical_status,
             }
         else:
-            doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+            doc_id = f"doc-{uuid.uuid4().hex}"
             storage_path = _store_upload_safely(client_id, doc_id, filename, content)
             doc_record = db.save_document(
                 {

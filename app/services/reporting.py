@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from app.security.scope import directory, workspace
+from app.security.file_vault import write_file
 from typing import Any, Dict, Optional
 
 from app.database import db
@@ -298,18 +299,18 @@ def generate_and_store_report(
         raise ValueError("format must be JSON, CSV, or PDF")
 
     payload = build_report_payload(client_id, report_type=report_type, period=period)
-    report_id = f"rep-{uuid.uuid4().hex[:8]}"
+    report_id = f"rep-{uuid.uuid4().hex}"
     reports_dir = directory("reports", REPORTS_DIR)
     reports_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     file_path: Optional[str] = None
     if fmt_u == "CSV":
         out_path = reports_dir / f"{report_id}.csv"
-        out_path.write_bytes(render_report_csv(payload))
+        write_file(out_path, "reports", render_report_csv(payload))
         file_path = str(out_path)
     elif fmt_u == "PDF":
         out_path = reports_dir / f"{report_id}.pdf"
-        out_path.write_bytes(render_report_pdf(payload))
+        write_file(out_path, "reports", render_report_pdf(payload))
         file_path = str(out_path)
 
     rec = db.save_report_record(

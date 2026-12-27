@@ -1,6 +1,7 @@
 """Repeat the two-firm restart test. Default is one cycle. Use --minutes for soak testing."""
 
 import argparse
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,7 +17,8 @@ URL = f"http://{HOST}:{PORT}"
 def run(minutes):
     with TemporaryDirectory() as temp:
         root = Path(temp)
-        app = create_pilot(root)
+        file_key = os.urandom(32)
+        app = create_pilot(root, file_key=file_key)
         accounts = []
         for name in ("alpha", "beta"):
             app.state.security.provision(name, name, "admin", "synthetic-test-only")
@@ -56,7 +58,7 @@ def run(minutes):
         start = time.monotonic()
         count = 0
         while True:
-            app = create_pilot(root)
+            app = create_pilot(root, file_key=file_key)
 
             def check(account, app=app):
                 name, token, context, ref = account

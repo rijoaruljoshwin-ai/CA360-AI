@@ -15,7 +15,7 @@ from app.security.scope import actor
 from app.routes.tax_period import financial_year
 from app.documents.extractor import TABULAR_EXTENSIONS, extract_document_data
 from app.documents.verification import VERIFICATION_DISCLAIMER, run_verification_for_client
-from app.routes.clients_docs import validate_upload_basics
+from app.routes.clients_docs import validate_upload_basics, verified_original
 
 router = APIRouter()
 
@@ -100,6 +100,10 @@ def reconcile_by_document_ids(body: ReconcileGstRequest):
                     or g2b_doc["document_category"] != "GSTR_2B"
                     or pr_doc["id"] == g2b_doc["id"]):
         raise HTTPException(status_code=400, detail="Select a purchase register and a separate GSTR-2B export.")
+    if actor():
+        # A successful comparison must refer to intact stored originals.
+        verified_original(pr_doc)
+        verified_original(g2b_doc)
     pr_rows = db.list_invoices_for_document(pr_doc["id"]) or pr_doc.get("extracted", {}).get("rows", [])
     g2b_rows = db.list_invoices_for_document(g2b_doc["id"]) or g2b_doc.get("extracted", {}).get("rows", [])
     if not pr_rows or not g2b_rows:
