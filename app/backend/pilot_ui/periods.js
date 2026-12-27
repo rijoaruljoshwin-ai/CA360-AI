@@ -124,8 +124,21 @@ const periodDesk = (() => {
       card.append(node("p",item.date + " · Voucher " + item.voucher + " · " + financialAmount(item.amount) +
         "\nDay Book row " + item.row + " · Ledger line " + item.line + " · Case " + item.case +
         (item.cheque ? "\nCheque " + item.cheque.number + " · Instrument date " + item.cheque.date : ""),"meta"));
+      if (item.earlier) lines(card,"Earlier statement evidence",item.earlier);
       lines(card,"Original statement entries",item.original_bank);
       lines(card,"Later statement evidence",item.later);
+    };
+    return card;
+  }
+  function referenceCard(warning) {
+    const card = node("details",null,"bank-proof reference-card");
+    card.append(node("summary",warning.voucher + " · Matched " + warning.period + " · " + financialAmount(warning.amount)));
+    card.ontoggle = () => {
+      if (!card.open || card.childElementCount > 1) return;
+      card.append(node("p",warning.reason),
+        node("p",warning.date + " · Day Book row " + warning.row + " · Ledger line " + warning.line + " · Case " + warning.case,"meta"));
+      lines(card,"Matched statement evidence",warning.matched_bank);
+      lines(card,"Other months",warning.outside);
     };
     return card;
   }
@@ -213,6 +226,13 @@ const periodDesk = (() => {
     }
     proof.append(node("p","Comparison v" + report.version + " · " + report.fingerprint,"meta"));
     results.append(proof);
+    if (report.reference_alerts?.length) {
+      const alerts = node("details",null,"bank-proof");
+      alerts.append(node("summary","References outside matched months · " + report.reference_alerts.length,"financial-warning"),
+        node("p","Check these entries separately. A shared reference alone cannot prove duplicate payment. These vouchers do not add to outstanding balances.","meta"));
+      financialPages(alerts,report.reference_alerts,referenceCard,"");
+      results.append(alerts);
+    }
     if (report.repeated_ids.length) {
       const alerts = node("details",null,"bank-proof");
       alerts.append(node("summary",report.repeated_ids.length + " transaction IDs recur across months","financial-warning"));

@@ -169,6 +169,11 @@ def _submit(request, selected):
         incomplete = sum(bool(item.get("instrument_check")) for item in report["items"])
         if incomplete:
             summary += f" Incomplete cheque details · {incomplete} to check."
+        if report.get("reference_alerts"):
+            summary += f" References outside matched months · {len(report['reference_alerts'])} to check."
+        earlier = sum(bool(item.get("earlier")) for item in report["items"])
+        if earlier:
+            summary += f" Prior references on outstanding items · {earlier}."
         if not report["continuity"]:
             summary += " Approval blocked. Check month-end balances."
         rid = "rev-" + uuid4().hex
@@ -425,9 +430,35 @@ def report_csv(report):
                 "candidate_balance_inr": item["candidate_balance"],
             }
         )
-        for key in ("original_bank", "later"):
-            for row in item[key]:
+        for key in ("earlier", "original_bank", "later"):
+            for row in item.get(key, []):
                 transaction(key, row, n)
+    for n, warning in enumerate(
+        report.get("reference_alerts", []), len(report["items"]) + 1
+    ):
+        # Matching evidence has no outstanding or proposed amount. Keep
+        # source case numbers and a distinct linkage to the warning instead.
+        writer.writerow(
+            {
+                **meta,
+                "record": "matched_voucher",
+                "item": n,
+                "month": warning["period"],
+                "status": "check_reference",
+                "reason": warning["reason"],
+                "source_status": warning["source_status"],
+                "case": warning["case"],
+                "row": warning["row"],
+                "ledger_line": warning["line"],
+                "date": warning["date"],
+                "voucher": bank._cell(warning["voucher"]),
+                "signed_inr": warning["amount"],
+            }
+        )
+        for row in warning["matched_bank"]:
+            transaction("matched_bank", row, n)
+        for row in warning["outside"]:
+            transaction("outside_reference", row, n)
     for group in report["repeated_ids"]:
         for row in group:
             transaction("repeated_id", row)

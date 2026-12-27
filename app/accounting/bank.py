@@ -2,10 +2,10 @@
 
 import csv
 import io
-import re
 from collections import Counter, defaultdict
 from datetime import date
 
+from app.accounting.financial_intelligence import IDENTIFIER as CODE
 from app.accounting.financial_intelligence import money, paise, valid_date
 
 VERSION = 1
@@ -25,12 +25,18 @@ HEADER = [
 ]
 CONTROL_FIELDS = ["bank_opening", "bank_closing", "books_opening", "books_closing"]
 BALANCE_HEADER = [*HEADER, "running_balance", *CONTROL_FIELDS]
-CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}")
 CLOSED = {"matched", "split"}
 
 
 class StatementError(ValueError):
     """Fixed user-facing diagnostics. Do not echo input fields."""
+
+
+def voucher_key(identifier):
+    """Only fold ASCII references. Distinct Tally numbers must never acquire
+    an ASCII identity through Unicode expansion, e.g. Straße versus STRASSE.
+    """
+    return identifier.casefold() if identifier.isascii() else identifier
 
 
 def _balance(field, row):
@@ -157,11 +163,12 @@ def _statement(raw, period):
                 raise StatementError(
                     f"Enter exactly one positive debit or credit to paise precision on CSV row {n}."
                 )
-            keys = [v.strip().casefold() for v in refs.split("|")] if refs else []
+            references = [v.strip() for v in refs.split("|")] if refs else []
+            keys = [voucher_key(v) for v in references]
             if (
                 len(keys) > MAX_REFS
                 or len(set(keys)) != len(keys)
-                or any(not CODE.fullmatch(k) for k in keys)
+                or any(not CODE.fullmatch(k) for k in references)
             ):
                 raise StatementError(
                     f"Check the voucher numbers on CSV row {n}. Use up to eight separated by |."
@@ -222,6 +229,7 @@ def _postings(daybook, ledger):
                 "id": voucher["number"],
                 "date": voucher["date"],
                 "lines": [n for n, _ in lines],
+                "_cheque": lines[0][1].get("cheque") if len(lines) == 1 else None,
                 "amount": amount,
             }
         )
@@ -234,12 +242,47 @@ def _postings(daybook, ledger):
 
 def _display(row):
     return {
-        **{k: v for k, v in row.items() if k != "keys"},
+        **{k: v for k, v in row.items() if k not in {"keys", "_cheque"}},
         "amount": money(row["amount"]),
     }
 
 
+def _cheque_exception(bank, books):
+    """Only a single debit may corroborate an issued cheque in this pilot."""
+    instruments = [(book, book["_cheque"]) for book in books if book.get("_cheque")]
+    if not instruments:
+        return None
+    if any(c.get("incomplete") for _, c in instruments):
+        return (
+            "ambiguous",
+            "Cheque details are incomplete or inconsistent. Check the original allocation.",
+        )
+    if any(c.get("reused") for _, c in instruments):
+        return (
+            "ambiguous",
+            "Cheque number reused on this ledger. Check every declaration.",
+        )
+    if len(bank) != 1 or len(books) != 1:
+        return (
+            "conflict",
+            "A cheque needs a single debit for one voucher. Check the allocation even when the totals agree.",
+        )
+    book, cheque = instruments[0]
+    if cheque["date"] > min(book["date"], bank[0]["date"]):
+        return (
+            "conflict",
+            "Cheque date is later than the voucher or bank debit. Inspect the instrument and posting dates.",
+        )
+    return None
+
+
 def _case(status, reason, bank, books):
+    # Preserve more specific duplicate, partial, excess and missing-source
+    # findings. Guard both explicit matches and amount-only suggestions.
+    if status in CLOSED or status == "candidate":
+        problem = _cheque_exception(bank, books)
+        if problem:
+            status, reason = problem
     bank_total = sum(b["amount"] for b in bank)
     book_total = sum(b["amount"] or 0 for b in books)
     return {
@@ -265,9 +308,11 @@ def _classify(bank, books):
         return "bank_only", "No corresponding posting in this ledger."
     if len(bank) > 1 and len(books) > 1:
         return "ambiguous", "Overlapping references require manual allocation."
-    if len({p["id"].casefold() for p in books}) < len(books):
+    if len({voucher_key(p["id"]) for p in books}) < len(books):
         return "ambiguous", "The voucher number identifies multiple postings."
-    if {key for r in bank for key in r["keys"]} != {p["id"].casefold() for p in books}:
+    if {key for r in bank for key in r["keys"]} != {
+        voucher_key(p["id"]) for p in books
+    }:
         return "conflict", "One or more voucher numbers are missing from this ledger."
     if len({r["amount"] > 0 for r in bank + books}) != 1:
         return "conflict", "Bank and ledger directions disagree."
@@ -306,7 +351,7 @@ def reconcile(raw: bytes, daybook: dict):
         for key in r["keys"]:
             by_ref[key].append(r)
     for p in books:
-        key = p["id"].casefold()
+        key = voucher_key(p["id"])
         if key and key in by_ref:
             by_number[key].append(p)
         elif p["amount"] is None:

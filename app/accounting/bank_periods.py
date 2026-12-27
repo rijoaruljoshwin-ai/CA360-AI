@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from app.accounting import tally
-from app.accounting.bank import BALANCE_VERSION, CODE
+from app.accounting.bank import BALANCE_VERSION, CLOSED, voucher_key
 from app.accounting.financial_intelligence import money
 
 VERSION = 1
@@ -40,53 +40,9 @@ def cheque_evidence(raw, ledger):
             )
         if len(allocations) != 1:
             continue
-        entry = allocations[0]
-        parts = entry.findall("BANKALLOCATIONS.LIST")
-        declared = any(
-            "cheque" in "".join(tag.itertext()).casefold()
-            for part in parts
-            for tag in part.findall("TRANSACTIONTYPE")
-        )
-        if not declared:
-            continue
-        # Keep a declaration separate from verified details. A malformed cheque
-        # must not fall back to ordinary payment or split-payment rules. Reserve
-        # plausible numbers for collision checks without exporting them.
-        numbers = {
-            value.casefold()
-            for part in parts
-            for tag in part.findall("INSTRUMENTNUMBER")
-            if CODE.fullmatch(value := "".join(tag.itertext()).strip())
-        }
-        instruments[position] = {"incomplete": True, "numbers": sorted(numbers)}
-        if entry.tag not in tally._LEDGERS or len(parts) != 1:
-            continue
-        part = parts[0]
-        try:
-            kind = tally._field(part, "TRANSACTIONTYPE")
-            number = tally._field(part, "INSTRUMENTNUMBER")
-            day = tally._field(part, "INSTRUMENTDATE")
-            amount = tally._paise(tally._field(part, "AMOUNT"))
-            if (
-                kind.casefold() == "cheque"
-                and tally._field(part, "CURRENCYNAME").casefold()
-                in {"", "inr", "₹", "rs.", "rs"}
-                and CODE.fullmatch(number)
-                and amount
-                and amount > 0
-                and amount == tally._paise(tally._field(entry, "AMOUNT"))
-                and len(day) == 8
-                and day.isascii()
-                and day.isdigit()
-                and tally._field(entry, "ISDEEMEDPOSITIVE").casefold() == "no"
-            ):
-                instruments[position] = {
-                    "number": number,
-                    "date": date.fromisoformat(day).isoformat(),
-                }
-        except ValueError:
-            # Keep the incomplete marker when optional fields conflict.
-            continue
+        cheque = tally.cheque_allocation(allocations[0])
+        if cheque:
+            instruments[position] = cheque
     return instruments
 
 
@@ -210,6 +166,11 @@ def _assess(item, later, reused, duplicate, broken):
             "ambiguous",
             "Inspect the cheque date or partial posting against the instrument.",
         )
+    if item.get("earlier"):
+        return (
+            "ambiguous",
+            "An earlier statement also references this voucher. Check advances, reversals and number reuse before allocating later entries.",
+        )
     if not later:
         return "open", "No later statement row explicitly references this voucher."
     if any(
@@ -248,12 +209,45 @@ def _assess(item, later, reused, duplicate, broken):
     )
 
 
+def _reference_alerts(closed, counts, by_ref):
+    """Warn once per uniquely identifiable matched voucher, never allocate a row.
+
+    Look up only distinct voucher keys. The work and returned links stay bounded
+    by the reference limit even for large split payments or colliding numbers.
+    """
+    alerts = []
+    for period, n, status, book in closed:
+        key = voucher_key(book["id"])
+        if counts[key] != 1:
+            continue
+        entries = by_ref[key]
+        outside = [r for r in entries if r["period"] != period]
+        if not outside:
+            continue
+        alerts.append(
+            {
+                "voucher": book["id"],
+                "period": period,
+                "case": n,
+                "source_status": status,
+                "date": book["date"],
+                "amount": book["amount"],
+                "row": book["row"],
+                "line": book["lines"][0],
+                "matched_bank": [r for r in entries if r["period"] == period],
+                "outside": outside,
+                "reason": "A statement outside the matched month references this voucher. Check for a second payment, reversal or reference error.",
+            }
+        )
+    return alerts
+
+
 def compare(sources):
     """Sources are (verified bank run, optional instrument mapping), in month order."""
     if not 2 <= len(sources) <= MAX_MONTHS:
         raise PeriodError("Select two to six approved months.")
     first = sources[0][0]
-    months, targets = [], []
+    months, targets, closed = [], [], []
     payments, by_ref = defaultdict(list), defaultdict(list)
     voucher_counts, cheque_counts = Counter(), Counter()
     lost_continuity = False
@@ -301,9 +295,11 @@ def compare(sources):
                             raise PeriodError(
                                 "Limit the selection to 24,000 voucher references."
                             )
-                        by_ref[key.strip().casefold()].append(entry)
+                        by_ref[voucher_key(key.strip())].append(entry)
             for book in case["books"]:
-                voucher_counts[book["id"].casefold()] += 1
+                voucher_counts[voucher_key(book["id"])] += 1
+                if case["status"] in CLOSED:
+                    closed.append((period, n, case["status"], book))
                 instrument = instruments.get(book["row"])
                 if instrument:
                     if instrument.get("incomplete"):
@@ -339,21 +335,22 @@ def compare(sources):
     repeated = {
         key for key, group in payments.items() if len({r["period"] for r in group}) > 1
     }
+    alerts = _reference_alerts(closed, voucher_counts, by_ref)
     year, month = map(int, months[-1]["period"].split("-"))
     cutoff = date(year, month, monthrange(year, month)[1])
     for item in targets:
-        key = item["voucher"].casefold()
+        key = voucher_key(item["voucher"])
         cheque = item["cheque"]
         item["age_days"] = (cutoff - date.fromisoformat(item["date"])).days
         duplicate = voucher_counts[key] != 1 or bool(
             cheque and cheque_counts[cheque["number"].casefold()] != 1
         )
         # A colliding voucher must never cause repeated allocation or quadratic output.
-        later = (
-            []
-            if voucher_counts[key] != 1
-            else [r for r in by_ref[key] if r["period"] > item["period"]]
-        )
+        entries = by_ref[key] if voucher_counts[key] == 1 else []
+        earlier = [r for r in entries if r["period"] < item["period"]]
+        if earlier:
+            item["earlier"] = earlier
+        later = [r for r in entries if r["period"] > item["period"]]
         original_reused = any(
             r["id"].casefold() in repeated for r in item["original_bank"]
         )
@@ -374,4 +371,6 @@ def compare(sources):
         "cheque_count": sum(bool(r["cheque"]) for r in targets),
         "items": targets,
         "repeated_ids": [payments[k] for k in sorted(repeated)],
+        # Retain fingerprints of reviews with no new findings.
+        **({"reference_alerts": alerts} if alerts else {}),
     }

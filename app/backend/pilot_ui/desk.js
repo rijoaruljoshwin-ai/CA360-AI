@@ -589,6 +589,12 @@ function voucherDetails(row) {
     for (const line of row.lines) {
       lines.append(node("dt",line.ledger || "Unnamed ledger"),
         node("dd",(line.side || "Unknown direction") + " · " + (line.amount || "Missing amount")));
+      if (line.cheque) {
+        const cheque = line.cheque;
+        const note = cheque.incomplete ? "Incomplete details" :
+          cheque.number + " · " + cheque.date + (cheque.reused ? " · Reused number" : "");
+        lines.append(node("dt","Cheque"),node("dd",note,cheque.incomplete || cheque.reused ? "financial-warning" : ""));
+      }
     }
     item.append(lines,node("p","Debit " + rupees(row.debit) + " · Credit " + rupees(row.credit)));
   }

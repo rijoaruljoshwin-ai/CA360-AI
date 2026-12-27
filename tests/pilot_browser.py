@@ -314,17 +314,40 @@ def exercise_periods(staff, reviewer, other):
         expect(card).to_have_count(0)
         expect(reviewer.locator("#refresh")).to_be_enabled()
 
-    def submit_month(month, suffix, xml):
+    def submit_month(month, suffix, xml, *, prior_reference=False):
         staff.locator("#daybook > summary").click()
         staff.locator("#tally-month").fill(month)
         staff.locator("#tally-file").set_input_files(xml)
         staff.get_by_role("button", name="Preview vouchers").click()
+        if month == "2026-12":
+            voucher = staff.locator("#tally-results .voucher").filter(has_text="CH-101")
+            voucher.locator("summary").click()
+            expect(voucher).to_contain_text("Incomplete details" if prior_reference else "000321 · 2026-12-30")
         staff.locator("#tally-save").click()
         expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
         staff.locator("#bank-panel > summary").click()
         option = staff.locator("#bank-book option").filter(has_text=month).filter(has_text="PENDING REVIEW")
         staff.locator("#bank-book").select_option(option.get_attribute("value"))
-        staff.locator("#bank-file").set_input_files(SAMPLES / f"synthetic_bank_balances_{suffix}.csv")
+        statement = SAMPLES / f"synthetic_bank_balances_{suffix}.csv"
+        if month == "2026-12" and not prior_reference:
+            staff.locator("#bank-file").set_input_files({
+                "name": "split.csv", "mimeType": "text/csv",
+                "buffer": b"transaction_id,date,ledger,currency,debit,credit,voucher_refs\n"
+                          b"A,2026-12-30,Practice bank,INR,4200,,CH-101\n"
+                          b"B,2026-12-31,Practice bank,INR,2000,,CH-101\n",
+            })
+            staff.get_by_role("button", name="Preview bank reconciliation").click()
+            results = staff.locator("#bank-results")
+            results.locator("[name=bank_status]").select_option("conflict")
+            expect(results.locator(".bank-case")).to_have_count(1)
+            results.locator(".bank-case summary").click()
+            expect(results).to_contain_text("Difference ₹0.00")
+            expect(results).to_contain_text("A cheque needs a single debit")
+            expect(results).to_contain_text("CSV row 3")
+        if prior_reference:
+            statement = {"name":"prior.csv", "mimeType":"text/csv",
+                         "buffer":statement.read_bytes().replace(b",C-01,",b",JAN-10,")}
+        staff.locator("#bank-file").set_input_files(statement)
         staff.get_by_role("button", name="Preview bank reconciliation").click()
         staff.get_by_role("button", name="Submit bank reconciliation").click()
         expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
@@ -463,7 +486,7 @@ def exercise_periods(staff, reviewer, other):
     submit_month("2026-12", "dec2026", {
         "name": "incomplete.xml", "mimeType": "application/xml",
         "buffer": data.replace(b"<INSTRUMENTNUMBER>000321</INSTRUMENTNUMBER>", b""),
-    })
+    }, prior_reference=True)
     reload(staff)
     staff.locator("#period-panel > summary").click()
     expect(choices).to_have_count(4)
@@ -472,6 +495,13 @@ def exercise_periods(staff, reviewer, other):
             choice.check()
     staff.locator("#period-preview").click()
     expect(panel).to_contain_text("Check incomplete cheque details")
+    panel.get_by_text("References outside matched months · 1", exact=True).click()
+    warning = panel.locator(".reference-card")
+    warning.locator("summary").click()
+    expect(warning).to_contain_text("JAN-10 · Matched 2027-01")
+    expect(warning).to_contain_text("JAN-03")
+    expect(warning).to_contain_text("DEC-01")
+    expect(warning).to_contain_text("CSV row 2")
     panel.locator("[name=period_status]").select_option("instrument")
     expect(panel.locator(".bank-case")).to_have_count(1)
     panel.locator(".bank-case summary").click()

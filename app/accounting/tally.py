@@ -9,6 +9,8 @@ from xml.etree.ElementTree import ParseError
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
+from app.accounting.financial_intelligence import IDENTIFIER
+
 MAX_BYTES = 5 * 1024 * 1024
 MAX_VOUCHERS = 2000
 MAX_NODES = 100_000
@@ -130,6 +132,71 @@ def _money(paise):
     if paise is None:
         return None
     return f"{paise // 100}.{paise % 100:02d}"
+
+
+def cheque_allocation(entry):
+    """Read only explicit declarations. Never guess from voucher names or amounts."""
+    parts = entry.findall("BANKALLOCATIONS.LIST")
+    if not any(
+        "cheque" in "".join(tag.itertext()).casefold()
+        for part in parts
+        for tag in part.findall("TRANSACTIONTYPE")
+    ):
+        return None
+    # Unverified numbers can disqualify a reused instrument, but must never
+    # appear as verified numbers in a client response.
+    numbers = {
+        value.casefold()
+        for part in parts
+        for tag in part.findall("INSTRUMENTNUMBER")
+        if IDENTIFIER.fullmatch(value := "".join(tag.itertext()).strip())
+    }
+    incomplete = {"incomplete": True, "numbers": sorted(numbers)}
+    if entry.tag not in _LEDGERS or len(parts) != 1:
+        return incomplete
+    part = parts[0]
+    try:
+        number = _field(part, "INSTRUMENTNUMBER")
+        day = _field(part, "INSTRUMENTDATE")
+        amount = _paise(_field(part, "AMOUNT"))
+        if (
+            _field(part, "TRANSACTIONTYPE").casefold() == "cheque"
+            and _field(part, "CURRENCYNAME").casefold() in {"", "inr", "₹", "rs.", "rs"}
+            and IDENTIFIER.fullmatch(number)
+            and amount is not None
+            and amount > 0
+            and amount == _paise(_field(entry, "AMOUNT"))
+            and re.fullmatch("[0-9]{8}", day)
+            and _field(entry, "ISDEEMEDPOSITIVE").casefold() == "no"
+        ):
+            return {"number": number, "date": date.fromisoformat(day).isoformat()}
+    except ValueError:
+        return incomplete
+    return incomplete
+
+
+def _mark_reused_cheques(rows):
+    # One ledger at a time, including declarations on otherwise flagged vouchers.
+    # Cancelled and excluded vouchers have no active posting lines.
+    instruments = [
+        (line["ledger"], line["cheque"])
+        for row in rows
+        if row["status"] != "excluded"
+        for line in row["lines"]
+        if "cheque" in line
+    ]
+    counts = Counter()
+    for ledger, cheque in instruments:
+        if cheque.get("incomplete"):
+            counts.update((ledger, key) for key in cheque.pop("numbers"))
+        else:
+            counts[ledger, cheque["number"].casefold()] += 1
+    for ledger, cheque in instruments:
+        if (
+            not cheque.get("incomplete")
+            and counts[ledger, cheque["number"].casefold()] > 1
+        ):
+            cheque["reused"] = True
 
 
 def _entries(voucher, issues):
@@ -259,7 +326,11 @@ def _voucher(voucher, position, period):
         )
         if inconsistent:
             issues.append("Amount sign conflicts with posting direction.")
-        row["lines"].append({"ledger": name, "side": direction, "amount": raw_amount})
+        line = {"ledger": name, "side": direction, "amount": raw_amount}
+        instrument = cheque_allocation(entry)
+        if instrument:
+            line["cheque"] = instrument
+        row["lines"].append(line)
         if amount is None or direction is None or inconsistent:
             complete = False
         elif direction == "Debit":
@@ -298,6 +369,8 @@ def analyse(raw: bytes, period: str, *, client_name: str | None = None) -> dict:
         raise DayBookError(
             "The export company differs from the selected client. Check the source and client."
         )
+
+    _mark_reused_cheques(rows)
 
     def identity(row):
         return (row["source_type"].casefold(), row["number"].casefold())
