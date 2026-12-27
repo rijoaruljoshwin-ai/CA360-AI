@@ -17,7 +17,7 @@ from app.backend.tenant_pilot import create_pilot
 from app.database import db
 from app.security.file_vault import MAGIC
 from tests.test_bank import CSV, XML
-from tests.test_bank_balances import BALANCES
+from tests.test_bank_balances import BALANCES, same_day_latest_first
 from tests.test_tally_pilot import PASSWORD, client, save
 
 
@@ -455,3 +455,31 @@ def test_version_change_blocks_previously_saved_evidence(pilot):
         finally:
             version(2)
         assert read(reviewer, run, True).status_code == 200
+
+
+def test_latest_first_day_preserves_review_integrity_and_export_rows(pilot):
+    users, _, _ = pilot
+    worker, reviewer = users["worker"], users["reviewer"]
+    book = save(worker, XML.replace(b"P-101", b"REVERSE-DAY"))
+    assert decision(reviewer, book).status_code == 200
+    raw = same_day_latest_first()
+    preview = post(worker, book, raw).json()
+    assert preview["balances"]["status"] == "consistent"
+    assert post(worker, book, raw.replace(b",20.00,", b",20.01,")).status_code == 400
+    different = raw.replace(b"MIDDLE", b"NEW-ID")
+    assert (
+        post(worker, book, different, preview["preview_id"], "submit").status_code
+        == 409
+    )
+    run = submit(worker, book, raw)
+    assert read(worker, run, True).status_code == 409
+    assert decision(reviewer, run).status_code == 200
+    exported = read(worker, run, True)
+    assert exported.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig"))))
+    assert {r["statement_sha256"] for r in rows} == {hashlib.sha256(raw).hexdigest()}
+    assert {
+        r["reference"]: (r["source_row"], r["running_balance_inr"])
+        for r in rows
+        if r["source"] == "bank"
+    } == {"'FIRST": ("4", "10.00"), "'MIDDLE": ("3", "20.00"), "'LAST": ("2", "5.00")}

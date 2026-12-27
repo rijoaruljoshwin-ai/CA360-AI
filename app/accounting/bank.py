@@ -42,10 +42,8 @@ def _balance(field, row):
     return -magnitude if field.startswith("-") else magnitude
 
 
-def _verify_statement(rows, controls):
-    # Preserve source row numbers and original file order for evidence.
-    reverse = rows[0]["date"] > rows[-1]["date"]
-    chronological = reversed(rows) if reverse else rows
+def _check_chain(chronological, controls):
+    """Validate one whole ordering without mutating amounts or source rows."""
     previous_date = ""
     running = controls["bank_opening"]
     for row in chronological:
@@ -59,11 +57,34 @@ def _verify_statement(rows, controls):
             raise StatementError(
                 f"Running balance does not agree on CSV row {row['row']}. Check opening balance, order and missing or repeated entries."
             )
-        row["running_balance"] = money(running)
     if running != controls["bank_closing"]:
         raise StatementError(
             "The last running balance does not agree with the supplied bank closing balance."
         )
+
+
+def _verify_statement(rows, controls):
+    # Dates determine the direction unless every posting falls on the same day.
+    # With tied dates, try both complete orders. Never sort individual entries.
+    reverse = rows[0]["date"] > rows[-1]["date"]
+    same_day = len(rows) > 1 and all(r["date"] == rows[0]["date"] for r in rows)
+    if same_day:
+        # Start with the more likely direction for useful error row numbers.
+        reverse = (
+            rows[0]["running_balance"] == controls["bank_closing"]
+            and rows[-1]["running_balance"] != controls["bank_closing"]
+        )
+    try:
+        _check_chain(reversed(rows) if reverse else rows, controls)
+    except StatementError as first_error:
+        if not same_day:
+            raise
+        try:
+            _check_chain(rows if reverse else reversed(rows), controls)
+        except StatementError:
+            raise first_error from None
+    for row in rows:
+        row["running_balance"] = money(row["running_balance"])
 
 
 def _balance_report(controls, book_total, cases):

@@ -92,7 +92,7 @@ Select a saved November 2026 Day Book and choose **Try with balances**. Use **Do
 | `bank_opening`, `bank_closing` | Statement opening and closing balances for the selected month, on CSV row 2 only |
 | `books_opening`, `books_closing` | Opening and closing balances from the same ledger and month, on CSV row 2 only |
 
-Use plain INR amounts to paise precision. Enter an overdraft with a minus sign, enter a known zero explicitly and leave the last four fields empty on later rows. Use posting order or the complete reverse of posting order, including same-day entries. If all dates are identical, use posting order. Row 2 always means the first physical data row. The uploaded order and original row numbers are retained for evidence.
+Use plain INR amounts to paise precision. Enter an overdraft with a minus sign, enter a known zero explicitly and leave the last four fields empty on later rows. Use posting order or the complete reverse of posting order, including same-day entries. If all dates are identical, either direction is accepted only when the entire sequence agrees with the declared balances. The pilot never rearranges individual transactions. Row 2 always means the first physical data row. The uploaded order and original row numbers are retained for evidence.
 
 Each running balance must equal the previous balance plus credits less debits. A broken sequence or a closing balance inconsistent with the last posting rejects the statement before saving. Open a case to see the running balance and source row. The pilot also adds the signed Day Book movement to the supplied book opening. A mismatch of even ₹0.01 with the supplied book closing, or an unvalued posting in this ledger, blocks approval and export for the extended format. A reviewer can request evidence or reject that comparison. Submit corrected sources for a new review.
 
@@ -142,7 +142,9 @@ The December opening gap was ₹14.60. December movements added ₹4,900 and Jan
 
 See TallyHelp on [opening BRS](https://help.tallysolutions.com/bank-recon/bank-recon-setup/) and [bank allocation fields](https://help.tallysolutions.com/tally-prime/import-data/download-sample-excel-files-with-data-for-import/). The matching rules and input limits are CA360 pilot choices.
 
-Run `python -m pytest -q tests/test_bank_periods.py tests/test_bank_periods_pilot.py`, `python -m tests.pilot_browser` and `python -m tests.dual_desk_access` in an isolated checkout.
+The automated evaluation mixes 1,000 synthetic vouchers across 20 labelled scenarios. It runs the same set in both statement directions, including reversals, partial payments, one-paise differences, absent references and duplicate numbers. It checks classifications, possible balances and exact source rows against separately constructed expectations. This measures behaviour on the fixtures only. Real bank formats require separate validation.
+
+Run `python -m pytest -q tests/test_bank_periods.py tests/test_bank_periods_pilot.py tests/test_bank_periods_evaluation.py`, `python -m tests.pilot_browser` and `python -m tests.dual_desk_access` in an isolated checkout.
 
 ## Access and offboarding
 

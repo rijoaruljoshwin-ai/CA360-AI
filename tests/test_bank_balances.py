@@ -162,3 +162,60 @@ def test_ten_thousand_rows_and_large_signed_balances_match_decimal_oracle():
     deltas = [Decimal(c["difference"]) for c in r["cases"]]
     assert Decimal(b["positive_case_total"]) == sum(d for d in deltas if d > 0)
     assert Decimal(b["negative_case_total"]) == sum(d for d in deltas if d < 0)
+
+
+def same_day_latest_first():
+    return BALANCES.splitlines(keepends=True)[0] + (
+        b"LAST,2026-11-04,Practice bank,INR,15.00,,,5.00,-5.00,5.00,-3400.00,0.00\n"
+        b"MIDDLE,2026-11-04,Practice bank,INR,,10.00,,20.00,,,,\n"
+        b"FIRST,2026-11-04,Practice bank,INR,,15.00,,10.00,,,,\n"
+    )
+
+
+def test_reversed_day_retains_original_csv_evidence():
+    report = compare(same_day_latest_first())
+    assert report["balances"]["status"] == "consistent"
+    assert report["bank_net"] == "10.00"
+    entries = {
+        b["id"]: (b["row"], b["running_balance"])
+        for c in report["cases"]
+        for b in c["bank"]
+    }
+    assert entries == {
+        "FIRST": (4, "10.00"),
+        "MIDDLE": (3, "20.00"),
+        "LAST": (2, "5.00"),
+    }
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b",20.00,", b",20.01,"),
+        (b",-5.00,5.00,", b",-5.01,5.00,"),
+        (b",-5.00,5.00,", b",-5.00,5.01,"),
+        (b"MIDDLE,2026-11-04", b"MIDDLE,2026-11-05"),
+    ],
+)
+def test_reversed_day_still_needs_a_complete_chain(old, new):
+    raw = same_day_latest_first()
+    assert old in raw
+    with pytest.raises(bank.StatementError):
+        compare(raw.replace(old, new))
+
+
+def test_same_day_never_reorders_individual_postings():
+    header, last, middle, first = same_day_latest_first().splitlines(keepends=True)
+    with pytest.raises(bank.StatementError):
+        compare(header + last + first + middle)
+
+
+def test_equal_end_balances_do_not_hide_a_valid_reverse_chain():
+    # First and last physical balances both equal closing. Only the reversed
+    # order satisfies every running balance, including the one in the middle.
+    raw = BALANCES.splitlines(keepends=True)[0] + (
+        b"L,2026-11-04,Practice bank,INR,10.00,,,15.00,0,15.00,-3400,0\n"
+        b"M,2026-11-04,Practice bank,INR,,10.00,,25.00,,,,\n"
+        b"F,2026-11-04,Practice bank,INR,,15.00,,15.00,,,,\n"
+    )
+    assert compare(raw)["balances"]["bank_closing"] == "15.00"
