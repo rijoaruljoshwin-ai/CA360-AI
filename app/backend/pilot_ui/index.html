@@ -7,6 +7,7 @@
 <script defer src="/desk.js"></script>
 <script defer src="/bank.js"></script>
 <script defer src="/periods.js"></script>
+<script defer src="/trace.js"></script>
 <header><strong>CA360</strong><span>GST review desk</span><small>Local pilot · Synthetic data only</small></header>
 <main>
 <p id="status" role="status" aria-live="polite"></p>
@@ -172,6 +173,21 @@
 </div>
 <button>Run reconciliation</button>
 </form>
+</details>
+<details id="trace-panel" hidden>
+<summary>Trace invoices to bank debits</summary>
+<p>Compare purchase register and GSTR-2B CSVs with an approved Day Book and bank review for one month. Use supplier GSTIN and bill references. Equal amounts alone cannot link a payment.</p>
+<p class="meta">Use one invoice per line with supplier_gstin, invoice_no, invoice_date, taxable_value and tax_amount. Enter the invoice month as YYYY-MM in the GST comparison. Include bill allocations in the Day Book.</p>
+<button id="trace-load" type="button" class="secondary">Find saved comparisons</button>
+<p id="trace-note" class="meta"></p>
+<form id="trace-form" hidden>
+<div class="row">
+<label>Approved bank review<select id="trace-bank" required></select></label>
+<label>GST source pair<select id="trace-gst" required></select></label>
+</div>
+<button>Trace selected invoices</button>
+</form>
+<div id="trace-results"></div>
 </details>
 <details id="source-files">
 <summary>Source documents</summary>

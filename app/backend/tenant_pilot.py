@@ -20,16 +20,22 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import compile_path
 
-from app.ai.gst_reference import answer as gst_answer, catalog
+from app.ai.gst_reference import answer as gst_answer
+from app.ai.gst_reference import catalog
 from app.ai.pib_notices import PressFeed
 from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
 from app.database import db
-from app.routes import bank, bank_periods, financial_intelligence, tally
+from app.routes import bank, bank_periods, financial_intelligence, invoice_trace, tally
 from app.security import assignments
+from app.security.file_vault import (
+    DEFAULT_KEY,
+    load_key,
+    prepare_installation,
+    scoped_files,
+)
 from app.security.scope import firm_scope
-from app.security.file_vault import DEFAULT_KEY, load_key, prepare_installation, scoped_files
 
 # Reuse the identical security implementation shipped in the standalone CSV Desk.
 # The static path is repository-owned; never import from a request-controlled path.
@@ -73,6 +79,8 @@ ROUTES = {
             "/api/reports/{client_id}/pdf",
             "/api/reports/{report_id}/download",
             "/api/activity",
+            "/api/invoice-trace/sources",
+            "/api/invoice-trace/compare",
             "/api/bank/runs/{review_id}",
             "/api/bank/runs/{review_id}/report",
             "/api/bank/periods/{review_id}",
@@ -154,6 +162,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
     api.include_router(tally.router)
     api.include_router(bank.router)
     api.include_router(bank_periods.router)
+    api.include_router(invoice_trace.router)
     api.include_router(financial_intelligence.router)
     assignments.initialize_access(store)
     feed = NoticeFeed()
@@ -201,7 +210,7 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
                 return response(413, "Invalid request length.")
 
         token = request.cookies.get(COOKIE, "")
-        public = {"/": "index.html", "/desk.js": "desk.js", "/desk.css": "desk.css", "/bank.js": "bank.js", "/periods.js": "periods.js"}
+        public = {"/": "index.html", "/desk.js": "desk.js", "/desk.css": "desk.css", "/bank.js": "bank.js", "/periods.js": "periods.js", "/trace.js": "trace.js"}
         if method == "GET" and path in public:
             return FileResponse(
                 Path(__file__).with_name("pilot_ui") / public[path],

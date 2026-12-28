@@ -599,6 +599,70 @@ def exercise_statement_mapping(staff, reviewer):
     expect(panel).to_contain_text("Statement column mapping")
 
 
+def exercise_trace(staff, reviewer, other):
+    def refresh(page):
+        page.locator("#refresh").click()
+        expect(page.locator("#refresh")).to_be_enabled()
+
+    refresh(staff)
+    staff.locator("#daybook > summary").click()
+    staff.locator("#tally-month").fill("2026-11")
+    staff.locator("#tally-file").set_input_files(SAMPLES / "synthetic_bill_trace_nov2026.xml")
+    staff.get_by_role("button", name="Preview vouchers").click()
+    staff.locator("#tally-save").click()
+    expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
+    staff.locator("#bank-panel > summary").click()
+    option = staff.locator("#bank-book option").filter(has_text="2026-11").filter(has_text="PENDING REVIEW")
+    staff.locator("#bank-book").select_option(option.get_attribute("value"))
+    staff.locator("#bank-file").set_input_files(SAMPLES / "synthetic_bill_trace_nov2026.csv")
+    staff.get_by_role("button", name="Preview bank reconciliation").click()
+    staff.get_by_role("button", name="Submit bank reconciliation").click()
+    expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
+    refresh(reviewer)
+    reviewer.locator("#filter").select_option("open")
+    for title in ("Review Day Book", "Review bank reconciliation"):
+        card = reviewer.locator("#reviews article").filter(has_text="2026-11").filter(has_text=title)
+        card.locator("select").select_option("APPROVE_DRAFT")
+        if title == "Review bank reconciliation":
+            rid = card.locator("p").first.inner_text().split(" · ")[-1]
+        card.locator("textarea").fill("Checked the bill references.")
+        card.get_by_role("button", name="Record decision").click()
+        expect(card).to_have_count(0)
+        expect(reviewer.locator("#refresh")).to_be_enabled()
+    refresh(staff)
+    if not staff.locator("#import").evaluate("el => el.open"):
+        staff.locator("#import > summary").click()
+    staff.locator("[name=period]").fill("2026-11")
+    staff.locator("[name=books]").set_input_files(SAMPLES / "purchase_register_nov2026.csv")
+    staff.locator("[name=tax]").set_input_files(SAMPLES / "gstr2b_export_nov2026.csv")
+    staff.get_by_role("button", name="Run reconciliation", exact=True).click()
+    expect(staff.locator("#status")).to_contain_text("Exceptions found 2")
+    for page in [reviewer, staff]:
+        page.locator("#trace-panel > summary").click()
+        page.locator("#trace-load").click()
+        page.locator("#trace-bank").select_option(rid)
+        page.locator("#trace-gst").select_option(index=1)
+        page.get_by_role("button", name="Trace selected invoices").click()
+        results = page.locator("#trace-results")
+        expect(results).to_contain_text("2 to review")
+        results.locator("select").select_option("review")
+        expect(results.locator(".bank-case")).to_have_count(2)
+        case = results.locator(".bank-case").filter(has_text="INV-002")
+        case.locator("summary").click()
+        expect(case).to_contain_text("Statement row 4")
+        expect(case).to_contain_text("Taxable ₹500.00 · Tax ₹90.00")
+        expect(case).to_contain_text("Gross less linked debits ₹440.00")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if page is reviewer:
+            page.locator("#trace-gst").select_option("")
+            expect(results).to_be_empty()
+    refresh(other)
+    other.locator("#trace-panel > summary").click()
+    other.locator("#trace-load").click()
+    expect(other.locator("#trace-note")).to_contain_text("No common month")
+    expect(other.locator("#trace-results")).to_be_empty()
+
+
 def main():
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -730,6 +794,7 @@ def main():
                 exercise_periods(staff, reviewer, other)
                 exercise_statement_mapping(staff, reviewer)
                 exercise_financial(staff, reviewer)
+                exercise_trace(staff, reviewer, other)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
                 expect(
@@ -741,6 +806,8 @@ def main():
                 expect(staff.locator("#documents")).to_be_empty()
                 expect(staff.locator("#tally-results")).to_be_empty()
                 expect(staff.locator("#financial-results")).to_be_empty()
+                expect(staff.locator("#trace-results")).to_be_empty()
+                expect(staff.locator("#trace-bank option")).to_have_count(0)
                 expect(staff.locator("#period-results")).to_be_empty()
                 expect(staff.locator("#period-choices")).to_be_empty()
                 expect(staff.locator("#bank-results")).to_be_empty()
@@ -801,7 +868,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: mapped statement review, cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: invoice trace, mapped statement review, cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True

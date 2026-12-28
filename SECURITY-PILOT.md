@@ -174,6 +174,33 @@ A separate monthly evaluation shuffles 1,000 synthetic vouchers and 1,200 statem
 
 Run `python -m pytest -q tests/test_bank_periods.py tests/test_bank_periods_pilot.py tests/test_bank_periods_evaluation.py`, `python -m tests.pilot_browser` and `python -m tests.dual_desk_access` in an isolated checkout.
 
+## Trace invoices to bank debits
+
+Use the authenticated desk to inspect four sources for one assigned client and month. The trace gives a reviewer the register and GSTR-2B differences, the supplier credit in Tally and the bank rows linked to payment vouchers. It cannot establish payment clearance, tax credit entitlement or a balance due. Check advances, deductions, credit notes, other accounts and later periods separately. The trace writes an inspection audit entry and leaves accounting records and review decisions unchanged.
+
+### Try November 2026 with synthetic records
+
+1. Use **Compare purchase register with GSTR-2B** with [the register](sample_data/purchase_register_nov2026.csv) and [the GSTR-2B sample](sample_data/gstr2b_export_nov2026.csv). Use CSV for both files and select November 2026.
+2. Import [the bill allocation Day Book](sample_data/synthetic_bill_trace_nov2026.xml). Against that saved Day Book, submit [the matching bank statement](sample_data/synthetic_bill_trace_nov2026.csv). Ask an independent reviewer to inspect and approve the Day Book and then the bank review.
+3. Open **Trace invoices to bank debits** and choose **Find saved comparisons**. Select the approved bank review and the GST source pair by their IDs. Choose **Trace selected invoices**. The selector lists the latest 100 compatible CSV pairs by client, then filters by the bank month.
+4. Expand each invoice to see the original CSV row numbers, Day Book positions, payment vouchers and statement rows. Check the source IDs and fingerprints before using the evidence. Change either source to clear the results.
+
+| Invoice | Register less GSTR-2B | Payment evidence |
+| --- | --- | --- |
+| INV-001 | Taxable ₹0 and tax ₹0 | Statement rows 2 and 3 support P-01. ₹5,000 plus ₹6,800 equals the ₹11,800 register gross. |
+| INV-002 | Taxable ₹500 and tax ₹90 | Statement row 4 supports P-02. ₹9,440 gross less ₹9,000 linked debits leaves a ₹440 difference to investigate. |
+| INV-003 | No GSTR-2B row | No linked payment. Both comparisons remain unavailable. |
+
+### Evidence boundaries
+
+- Use one invoice per line in UTF-8 CSV, up to 2 MiB and 10,000 rows per file. Required columns are `supplier_gstin`, `invoice_no`, `invoice_date`, `taxable_value` and `tax_amount`. Optional columns are `supplier_name`, `gst_rate`, `ims_status`, `period`, `currency` and `total_value`. Use ISO dates in the selected month, plain nonnegative INR values with at most two decimal places, and a period such as `2026-11` or `Nov 2026`. Gross equals taxable value plus recorded tax. A supplied total must agree. Rates and IMS status do not determine findings.
+- The key is a 15-character alphanumeric supplier GSTIN and an invoice number in the bank reference format. Both use ASCII case-insensitive comparison. This is a format check only. The trace retains duplicate rows and withholds comparisons that require a unique row. It reads the original files independently of saved GST totals.
+- The pilot accepts a narrow synthetic Tally layout. Purchase and Payment vouchers must specify `PARTYGSTIN`, `PARTYLEDGERNAME` and one direct party ledger entry with one `BILLALLOCATIONS.LIST`. Its `NAME` must identify the invoice and the signed amount must cover the party line and agree in magnitude with the voucher total. Use `New Ref` for purchases and `Agst Ref` for payments. A purchase `REFERENCE`, if present, must agree. See the [TallyHelp XML field reference](https://help.tallysolutions.com/sample-xml/). Confirm the layout and conventions on representative exports before expanding this pilot.
+- A purchase needs a unique supplier credit matching register gross and date. Each payment needs the same party ledger, one bank credit and a resolved monthly bank case for that voucher alone. Several debits may support one ordinary payment. Shared bank rows are never divided by guesswork. Conflicting allocations with identifiable references flag the affected invoices. Inspect unlinked vouchers and bank exceptions even when an individual invoice agrees. Unavailable amounts remain distinct from zero.
+- The authenticated API rechecks client assignment, source categories, periods, independent approvals, stored originals and bank evidence on every comparison. The GST run identifies the two source documents. The trace has no approval or posting action of its own.
+
+Run `python -m pytest -q tests/test_invoice_trace.py tests/test_invoice_trace_pilot.py` and `python -m tests.pilot_browser`. The synthetic evaluation repeats the same five invoice numbers and identical gross amounts across 100 suppliers. Two deterministic shuffles separately check all 500 classifications and the associated source rows. These are fixture expectations, not estimates of real-world accuracy.
+
 ## Access and offboarding
 
 Staff can compare and submit. Reviewers can decide. Administrators can do both, manage clients through the API and read security events. Staff and reviewers can read and export only assigned clients. Their collection requests require a client ID, except for the filtered client list. The shared dashboard and shared client selection API are administrator-only. Even an administrator cannot decide their own review. Legacy approvals are read-only in the pilot. Reviews without a verified author require a new submission.

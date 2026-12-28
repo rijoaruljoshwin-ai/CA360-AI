@@ -22,6 +22,7 @@ function message(text, error = false) {
   $("status").textContent = text;
 }
 function clearRows() {
+  traceDesk.reset();
   periodDesk.reset();
   bankDesk.reset();
   clearFinancial();
@@ -220,6 +221,7 @@ async function refresh() {
   reviews = rows.reviews;
   bankDesk.populate(reviews);
   periodDesk.populate(reviews);
+  $("trace-panel").hidden = false;
   findings = results.findings.filter(f => f.reconciliation_run_id);
   renderReviews();
   renderFindings();
