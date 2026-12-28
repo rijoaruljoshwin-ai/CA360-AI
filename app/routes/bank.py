@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -47,14 +48,14 @@ def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _compute(conn, client_id, daybook_id, raw, options=None):
+def _compute(conn, client_id, daybook_id, raw, options=None, *, replay=False):
     book = read_linked_document(daybook_id, client_id, conn)
     doc = db.get_document(daybook_id, conn=conn)
     try:
         if options is None:
             comparison = reconcile(raw, book)
         else:
-            normalized, mapping = adapter.convert(raw, book, options)
+            normalized, mapping = adapter.convert(raw, book, options, replay=replay)
             comparison = reconcile(normalized, book)
             comparison["statement_import"] = mapping
     except StatementError as exc:
@@ -145,10 +146,40 @@ async def columns(request: Request):
     return await run_in_threadpool(_columns, client_id, daybook_id, raw)
 
 
+def _return_exercise():
+    # Fixed package only. Never collect other files from a sample or upload directory.
+    out = io.BytesIO()
+    with ZipFile(out, "w") as archive:
+        for name in (
+            "RETURN-EXERCISE.md",
+            "synthetic_group_register.csv",
+            "synthetic_group_2b.csv",
+            "synthetic_group_payment.xml",
+            "synthetic_return_nov2026.csv",
+            "synthetic_daybook_dec2026.xml",
+            "synthetic_return_dec2026.csv",
+            "synthetic_return_mapped.csv",
+        ):
+            archive.writestr(
+                ZipInfo(name),
+                SAMPLE.with_name(name).read_bytes(),
+                compress_type=ZIP_DEFLATED,
+            )
+    return Response(
+        out.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="CA360-return-exercise.zip"'
+        },
+    )
+
+
 @router.get("/sample")
-def sample(balances: bool = False, mapped: bool = False):
-    if balances and mapped:
+def sample(balances: bool = False, mapped: bool = False, returns: bool = False):
+    if sum((balances, mapped, returns)) > 1:
         raise HTTPException(400, "Select one practice format.")
+    if returns:
+        return _return_exercise()
     if mapped:
         selected = SAMPLE.with_name("synthetic_statement_export_nov2026.csv")
     elif balances:
@@ -265,6 +296,8 @@ def _save(request, client_id, daybook_id, raw, options):
             )
             if options is not None:
                 summary += " · Mapped CSV. Verify the column choices and INR ledger."
+            if report.get("reversal_groups"):
+                summary += f" · {len(report['reversal_groups'])} reversal groups require inspection."
             summary += _balance_note(report.get("balances"))
             db.create_review(
                 {
@@ -359,9 +392,22 @@ def _read(conn, rid, client_id):
             raise HTTPException(
                 409, "Stored statement mapping is unavailable."
             ) from exc
-    result = _compute(
-        conn, client_id, link["daybook_id"], verified_original(doc), options
-    )
+    try:
+        result = _compute(
+            conn,
+            client_id,
+            link["daybook_id"],
+            verified_original(doc),
+            options,
+            replay=True,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 400 and options is not None:
+            raise HTTPException(
+                409,
+                "The saved statement mapping no longer validates. Retain the original and review a corrected source.",
+            ) from exc
+        raise
     if (
         result["version"] != link["engine_version"]
         or result["period"] != link["period"]
@@ -462,6 +508,19 @@ def report_csv(run):
             mapping["mapping_sha256"],
             mapping["normalized_sha256"],
         )
+    group_rows = {}
+    if run.get("reversal_groups"):
+        extra_fields.extend(
+            ["reversal_of", "reversal_group", "reversal_check", "reversal_net_inr_once"]
+        )
+        for group in run["reversal_groups"]:
+            for i, entry in enumerate(group["rows"]):
+                group_rows[entry["row"]] = (
+                    _cell(entry["reversal_of"]) if entry.get("reversal_of") else "",
+                    group["group"],
+                    group["status"],
+                    group["net"] if not i else None,
+                )
     blank_totals = (None,) * len(extra_totals)
     output = io.StringIO(newline="")
     writer = csv.writer(output, quoting=csv.QUOTE_ALL)
@@ -554,6 +613,15 @@ def report_csv(run):
                         row["amount"],
                         *extra,
                         *mapping_once,
+                        *(
+                            (
+                                group_rows.get(row["row"], (None,) * 4)
+                                if source == "bank"
+                                else (None,) * 4
+                            )
+                            if group_rows
+                            else ()
+                        ),
                     ]
                 )
                 extra_totals = blank_totals

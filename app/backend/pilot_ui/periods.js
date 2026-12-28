@@ -102,6 +102,7 @@ const periodDesk = (() => {
     line.append(node("b",r.id),node("b",financialAmount(r.amount)),
       node("span",r.date + " · CSV row " + r.row + " · Case " + r.case + " · " +
         words(r.source_status) + " · " + (r.refs || "No reference"),"meta"));
+    if (r.reversal_of) line.append(node("span","Reversal of " + r.reversal_of,"financial-warning"));
     return line;
   }
   function lines(parent,title,rows) {
@@ -124,6 +125,7 @@ const periodDesk = (() => {
       card.append(node("p",item.date + " · Voucher " + item.voucher + " · " + financialAmount(item.amount) +
         "\nDay Book row " + item.row + " · Ledger line " + item.line + " · Case " + item.case +
         (item.cheque ? "\nCheque " + item.cheque.number + " · Instrument date " + item.cheque.date : ""),"meta"));
+      if (item.reversal_groups) card.append(node("p","Reversal groups · " + item.reversal_groups.join(", "),"financial-warning"));
       if (item.earlier) lines(card,"Earlier statement evidence",item.earlier);
       lines(card,"Original statement entries",item.original_bank);
       lines(card,"Later statement evidence",item.later);
@@ -226,6 +228,7 @@ const periodDesk = (() => {
     }
     proof.append(node("p","Comparison v" + report.version + " · " + report.fingerprint,"meta"));
     results.append(proof);
+    bankDesk.returnsPanel(results,report.reversal_groups);
     if (report.reference_alerts?.length) {
       const alerts = node("details",null,"bank-proof");
       alerts.append(node("summary","References outside matched months · " + report.reference_alerts.length,"financial-warning"),

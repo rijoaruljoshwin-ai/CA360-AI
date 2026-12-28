@@ -1,0 +1,4 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs,running_balance,bank_opening,bank_closing,books_opening,books_closing,reversal_of
+RET-77,2026-12-02,Practice bank,INR,,20800,,40000,19200,40000,19200,13800,BANK-77
+DEC-02,2026-12-10,Practice bank,INR,1000,,PV-210,39000,,,,,
+DEC-03,2026-12-27,Practice bank,INR,,1000,R-221,40000,,,,,

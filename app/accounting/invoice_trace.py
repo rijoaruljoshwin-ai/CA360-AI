@@ -8,7 +8,7 @@ import io
 import re
 from collections import Counter, defaultdict
 
-from app.accounting import bank, tally
+from app.accounting import bank, reversals, tally
 from app.accounting.financial_intelligence import (
     IDENTIFIER,
     MAX_BYTES,
@@ -189,7 +189,7 @@ def _conflicts(xml):
     }
 
 
-def _postings(raw, monthly, book):
+def _postings(raw, monthly, book, held, flagged):
     by_position = {
         b["row"]: (i, case)
         for i, case in enumerate(monthly["cases"], 1)
@@ -233,13 +233,28 @@ def _postings(raw, monthly, book):
                 bank_status=case["status"] if case else "outside_ledger",
                 bank=[],
             )
+            if (monthly["period"], i) in held:
+                entry["return_check"] = True
+            if (monthly["period"], i) in flagged:
+                entry["reference_check"] = True
             # Do not repeat or assign shared bank rows to individual bills.
             if case and len(case["books"]) == 1:
                 entry["bank"] = case["bank"]
         yield key, entry, (_conflicts(xml) - {key} if not supported else set())
 
 
+def _bank_warning(payment):
+    if payment.get("return_check"):
+        return "A declared reversal affects the payment. Check the original and return entries."
+    if payment.get("reference_check"):
+        return "A transaction ID or voucher reference recurs across months. Verify the other entry before allocating this payment."
+    return None
+
+
 def _payment_problem(payment, purchase):
+    warning = _bank_warning(payment)
+    if warning:
+        return warning
     if not payment["supported"] or payment["party"] != purchase["party"]:
         return "Verify the payment allocation, party ledger and bank account."
     if payment["bank_status"] not in bank.CLOSED or not payment["bank"]:
@@ -280,6 +295,10 @@ def _resolve_batches(pending, groups, conflicts, unlinked):
         keys[row] = [(a["gstin"], a["invoice"]) for a in record["allocations"]]
         for key in keys[row]:
             by_bill[key].append(row)
+        warning = _bank_warning(record)
+        if warning:
+            reasons[row] = warning + " All invoice shares are withheld."
+            continue
         # Check the bank rows once per payment, even for hundreds of bills.
         if record["bank_status"] not in bank.CLOSED or not record["bank"]:
             reasons[row] = (
@@ -435,9 +454,70 @@ def _assess(item):
         )
 
 
-def trace(register, portal, daybook, monthly):
+def _bank_context(monthly, window):
+    """Use only verified month sources. Reuse alerts are distinct from reversals."""
+    month = monthly["period"]
+    context = {}
+    checks = []
+    returns = monthly.get("reversal_groups", [])
+    if window is not None:
+        matched = [m for m in window["months"] if m["period"] == month]
+        if (
+            window["status"] != "APPROVED"
+            or not window["continuity"]
+            or window["client_id"] != monthly["client_id"]
+            or window["ledger"] != monthly["ledger"]
+            or len(matched) != 1
+            or any(
+                matched[0][k] != monthly[k]
+                for k in ("review_id", "fingerprint", "daybook_id", "statement_id")
+            )
+        ):
+            raise TraceError(
+                "Select an approved range containing this exact monthly bank review."
+            )
+        context["return_window"] = {
+            "review_id": window["review_id"],
+            "fingerprint": window["fingerprint"],
+            "from": window["months"][0]["period"],
+            "through": window["months"][-1]["period"],
+        }
+        for rows in window["repeated_ids"]:
+            if any(r["period"] == month for r in rows):
+                checks.append(
+                    {
+                        "group": len(checks) + 1,
+                        "status": "repeated_id",
+                        "reason": "This bank transaction ID occurs in more than one month. Verify the account and each original reference.",
+                        "rows": rows,
+                    }
+                )
+        for alert in window.get("reference_alerts", []):
+            if alert["period"] == month:
+                checks.append(
+                    {
+                        "group": len(checks) + 1,
+                        "status": "outside_voucher",
+                        "reason": alert["reason"],
+                        "rows": [*alert["matched_bank"], *alert["outside"]],
+                    }
+                )
+        returns = [
+            g
+            for g in window.get("reversal_groups", [])
+            if any(r["period"] == month for r in g["rows"])
+        ]
+    if returns:
+        context["reversal_groups"] = returns
+    if checks:
+        context["reference_checks"] = checks
+    return context, reversals.affected(returns), reversals.affected(checks)
+
+
+def trace(register, portal, daybook, monthly, *, window=None):
     """Keep tax discrepancies independent of the strength of payment evidence."""
     month = monthly["period"]
+    context, held, flagged = _bank_context(monthly, window)
     groups = defaultdict(
         lambda: {"register": [], "gstr2b": [], "purchases": [], "payments": []}
     )
@@ -450,7 +530,7 @@ def trace(register, portal, daybook, monthly):
     book = tally.analyse(daybook, month)
     unlinked, pending = [], []
     conflicts = defaultdict(list)
-    for key, record, uncertain in _postings(daybook, monthly, book):
+    for key, record, uncertain in _postings(daybook, monthly, book, held, flagged):
         for hint in uncertain:
             conflicts[hint].append(record["row"])
         if record.get("allocations"):
@@ -472,6 +552,7 @@ def trace(register, portal, daybook, monthly):
         items.append(item)
     return {
         "version": VERSION,
+        **context,
         "period": month,
         "ledger": monthly["ledger"],
         "items": items,

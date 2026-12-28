@@ -182,8 +182,8 @@ Use the authenticated desk to inspect four sources for one assigned client and m
 
 1. Use **Compare purchase register with GSTR-2B** with [the register](sample_data/purchase_register_nov2026.csv) and [the GSTR-2B sample](sample_data/gstr2b_export_nov2026.csv). Use CSV for both files and select November 2026.
 2. Import [the bill allocation Day Book](sample_data/synthetic_bill_trace_nov2026.xml). Against that saved Day Book, submit [the matching bank statement](sample_data/synthetic_bill_trace_nov2026.csv). Ask an independent reviewer to inspect and approve the Day Book and then the bank review.
-3. Open **Trace invoices to bank debits** and choose **Find saved comparisons**. Select the approved bank review and the GST source pair by their IDs. Choose **Trace selected invoices**. The selector lists the latest 100 compatible CSV pairs by client, then filters by the bank month.
-4. Expand each invoice to see the original CSV row numbers, Day Book positions, payment vouchers and statement rows. Check the source IDs and fingerprints before using the evidence. Change either source to clear the results.
+3. Open **Trace invoices to bank debits** and choose **Find saved comparisons**. Select the approved bank review and the GST source pair by their IDs. If prompted, choose the evidence period. Choose **Trace selected invoices**. The selector lists the latest 100 compatible CSV pairs by client, then filters by the bank month.
+4. Expand each invoice to see the original CSV row numbers, Day Book positions, payment vouchers and statement rows. Check the source IDs and fingerprints before using the evidence. Change any source or the evidence period to clear the results.
 
 | Invoice | Register less GSTR-2B | Payment evidence |
 | --- | --- | --- |
@@ -219,9 +219,36 @@ The statement shows a single ₹20,800 debit. Both shares add to ₹20,800. The 
 - If one bill cannot be verified, the entire payment is withheld. Other payments sharing an unresolved bill also require review. This check follows connected references regardless of row order. It never distributes an amount in proportion to outstanding values.
 - **Download allocation worksheet** rechecks access, approvals, original files and the displayed trace fingerprint. The review-only CSV covers multi-bill payments, including withheld cases. It has no posting or approval action. Keep downloaded copies protected. Import identifiers and large money fields as text to preserve exact digits in spreadsheets.
 - Use `daybook_row` to connect the payment, bank and allocation records. Each column has a separate purpose. Sum only `linked_inr` for the accepted shares. `declared_inr` records readable allocations, including those withheld for incomplete evidence. `payment_inr` and `bank_signed_inr` record the separate voucher and statement amounts. Missing allocation rows indicate unusable declarations. Inspect the original XML and the numbered bank case in that situation.
-- Trace version 2 keeps bank rows once per shared voucher. Invoice links point to the Day Book row and bill position. The earlier monthly and cross-month reports are unchanged.
+- Trace version 2 keeps bank rows once per shared voucher. Invoice links point to the Day Book row and bill position. Existing layouts remain available. See the return workflow below for conditional fields.
 
 Run `python -m pytest -q tests/test_bill_allocations.py tests/test_bill_allocations_pilot.py` for payment allocation, export, access and tampering checks. The shuffled evaluation uses 250 suppliers, 500 invoices, 250 payment vouchers and 250 bank debits. Fifty debits are one paise short. In each ordering the expected outcome is 200 linked payments totalling ₹41,60,000 and 50 withheld payments. This tests the documented synthetic layout only.
+
+### Returned payments and repeated references
+
+Open **Bank reconciliation → Practice a returned payment → Download return exercise ZIP** as staff or an administrator. Extract the seven synthetic inputs and [walkthrough](sample_data/RETURN-EXERCISE.md). This is a review exercise. It cannot post an entry, establish that an invoice is unpaid or decide a tax claim.
+
+- The standard and balance templates accept a final optional `reversal_of` column. Put the original bank transaction ID on each return row. Retain the return's own unique ID. Use the same ASCII format as `transaction_id`. Case is ignored and leading zeros matter. Keep debit and credit as positive magnitudes in their respective columns.
+- For a custom statement, the mapper recognises **Reversal Of**, **Reversal Of Transaction ID**, **Reversal Of Txn ID** and **Reversed Transaction ID**. Confirm the original reference column. A populated recognised field cannot be omitted. A bank reference, generic original ID, narration or an equal opposite movement is insufficient. If the export uses another convention, check its meaning against the bank file before preparing a supported template. The pilot cannot detect an undeclared return from free text.
+- A group comprises rows connected by original transaction IDs. The desk distinguishes exact, partial and excess offsets, conflicts in direction or date, missing originals and ambiguous IDs or chains. A missing original can be in a different month. A zero net amount still needs review. Search by transaction ID, original ID or voucher. For large result sets, each page holds up to 20 groups.
+- Statement totals include each original and return once. A return affecting one leg of a split or one share of a payment blocks allocation of the whole payment. Connected payments with an unresolved bill also require inspection. The original gap on a partial payment remains in the ageing workload. The desk does not infer a replacement payment or deduct an unconfirmed settlement.
+- Previously saved imports keep their original files and settings. Legacy mappings with an ignored blank return field remain readable. A legacy mapping that omitted a populated recognised return column cannot be replayed for inspection, approval, trace or export. Retain the original, reconcile the original ID into a corrected CA360 template, submit it as a separate source and obtain fresh independent approval. A new mapping cannot overwrite an existing Day Book and statement pair.
+
+#### Choose the evidence period
+
+**Selected month only** reproduces the monthly position. In the practice example it links ₹20,800 across two November invoices. The trace does not search other periods automatically. When a compatible approved range is available, the user must choose a scope. A November–December check finds the December return, withholds both shares and leaves the ₹90 tax difference visible. The linked multi-bill total becomes ₹0. The individual invoice fields remain unavailable. The November approval is unchanged.
+
+The selector considers the latest 100 approved ranges for the client with the current comparison version. The range must include the exact selected monthly review. Each range uses two to six consecutive months of approved balance comparisons on the same ledger. The trace checks the other months for declared returns, repeated transaction IDs and other references to uniquely matched vouchers. Reference warnings are separate from declared returns. Verify them against the original documents. A repeated reference alone cannot establish a duplicate. Other months do not contribute purchase or payment amounts to the selected month.
+
+- In **Trace invoices to bank debits**, expand a flagged invoice and choose **Inspect withheld payment**. Check all its declared allocations, linked statement rows and any cross-month warnings. **Return to invoice** restores keyboard focus. Changing sources clears the trace.
+- The compare and allocation endpoints accept an optional `range_id`. Supply the same selection and trace `fingerprint` for download. The server verifies the original files, independent approvals and range fingerprint again. A fingerprint from another scope cannot be reused, even when dates and linked totals agree.
+- The monthly CSV includes reversal links on relevant statement rows. The range CSV adds `reversal_evidence` records. `reversal_net_inr_once` is a signed group amount for investigation. Range evidence rows can appear in other warnings. Never add them to statement totals, ageing or outstanding balances.
+- The allocation worksheet identifies the selected range in `return_window`. A bank row involved in several warnings appears once, keyed by month and statement row. Extra evidence uses `return_evidence_inr` or `reference_evidence_inr`. Only `linked_inr` contributes to accepted shares. Empty linked fields indicate withheld evidence.
+
+#### Verify the return workflow
+
+Run `python -m pytest -q tests/test_payment_returns.py tests/test_payment_returns_pilot.py tests/test_return_evaluation.py` and `python -m tests.returns_browser`. For repeated application reinitialisation over a disposable root, run `python -m tests.returns_endurance --minutes 6`. This checks independent sessions, access removal, cross-firm denial, evidence selection and identical CSV bytes after restart. It does not simulate a machine crash.
+
+Each of three shuffles uses the same 240 synthetic suppliers and 480 invoices. The labelled expectations are 180 groups, 90 accepted payments totalling ₹18,72,000 and 150 withheld payments. These checks cover the supplied examples and generated variations only. They do not measure accuracy on a firm's live data.
 
 ## Access and offboarding
 

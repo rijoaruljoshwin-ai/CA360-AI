@@ -18,10 +18,10 @@ SAMPLES = Path(__file__).resolve().parents[1] / "sample_data"
 PASSWORD = "browse-synthetic-only"
 
 
-def sign_in(page, user, url):
+def sign_in(page, user, url, password=PASSWORD):
     page.goto(url)
     page.get_by_label("Username").fill(user)
-    page.get_by_label("Password").fill(PASSWORD)
+    page.get_by_label("Password").fill(password)
     page.get_by_role("button", name="Sign in").click()
     expect(page.locator("#status")).to_have_text("Ready.")
     expect(page.locator("#identity")).to_contain_text(user)
@@ -153,7 +153,7 @@ def exercise_financial(staff, reviewer):
 
 def exercise_bank(staff, reviewer, other):
     sample = SAMPLES / "synthetic_bank_nov2026.csv"
-    staff.locator("#bank-panel summary").click()
+    staff.locator("#bank-panel > summary").click()
     with staff.expect_download() as template:
         staff.locator("#bank-template").click()
     assert template.value.path().read_bytes() == sample.read_bytes()

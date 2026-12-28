@@ -9,12 +9,63 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.accounting import invoice_trace
 from app.database import db
-from app.routes import bank
+from app.routes import bank, bank_periods
 from app.routes.clients_docs import verified_original
 from app.routes.tally import _client, _parameters
 from app.security.scope import actor
 
 router = APIRouter(prefix="/api/invoice-trace")
+
+
+def _ranges(conn, cid):
+    """Expose only month IDs already available to this assigned client."""
+    candidates = []
+    monthly = set()
+    for row in conn.execute(
+        """SELECT b.review_id, b.sources FROM bank_period_reviews b
+           JOIN reviews r ON r.id=b.review_id
+           WHERE r.client_id=? AND r.status='APPROVED' AND b.version=?
+           ORDER BY r.created_at DESC,r.rowid DESC LIMIT 100""",
+        (cid, bank_periods.engine.VERSION),
+    ):
+        try:
+            ids = json.loads(row["sources"])
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if (
+            isinstance(ids, list)
+            and 2 <= len(ids) <= bank_periods.engine.MAX_MONTHS
+            and all(isinstance(i, str) and 1 <= len(i) <= 96 for i in ids)
+            and len(set(ids)) == len(ids)
+        ):
+            candidates.append((row["review_id"], ids))
+            monthly.update(ids)
+    if not monthly:
+        return []
+    # At most 100 ranges x 6 months. Do not load every comparison in a firm's
+    # history to populate one client's selector. Bind all IDs as values.
+    marks = ",".join("?" for _ in monthly)
+    approved = dict(
+        conn.execute(
+            """SELECT r.id, r.period FROM bank_runs b JOIN reviews r ON r.id=b.review_id
+               WHERE r.status='APPROVED' AND r.client_id=? AND r.id IN ("""
+            + marks
+            + ")",
+            (cid, *monthly),
+        )
+    )
+    choices = []
+    for rid, ids in candidates:
+        if all(i in approved for i in ids):
+            choices.append(
+                {
+                    "id": rid,
+                    "monthly_ids": ids,
+                    "from": approved[ids[0]],
+                    "through": approved[ids[-1]],
+                }
+            )
+    return choices
 
 
 @router.get("/sources")
@@ -38,7 +89,7 @@ def sources(request: Request):
                ORDER BY r.created_at DESC,r.rowid DESC LIMIT 100""",
             (cid,),
         )
-        return {"runs": [dict(r) for r in runs]}
+        return {"runs": [dict(r) for r in runs], "ranges": _ranges(conn, cid)}
 
 
 def _source(conn, cid, period, did, category):
@@ -56,20 +107,27 @@ def _source(conn, cid, period, did, category):
     return doc
 
 
+def _selection(request, *, exporting=False):
+    keys = ["client_id", "review_id", "run_id"]
+    if exporting:
+        keys.append("fingerprint")
+    if "range_id" in request.query_params:
+        keys.append("range_id")
+    return dict(zip(keys, _parameters(request, keys), strict=True))
+
+
 @router.get("/compare")
 def compare(request: Request):
-    return _evaluate(*_parameters(request, ("client_id", "review_id", "run_id")))
+    return _evaluate(**_selection(request))
 
 
 @router.get("/allocations")
 def export(request: Request):
-    cid, rid, gid, fingerprint = _parameters(
-        request, ("client_id", "review_id", "run_id", "fingerprint")
-    )
-    return _evaluate(cid, rid, gid, fingerprint)
+    return _evaluate(**_selection(request, exporting=True))
 
 
-def _evaluate(cid, rid, gid, expected=None):
+def _evaluate(client_id, review_id, run_id, fingerprint=None, range_id=None):
+    cid, rid, gid, expected = client_id, review_id, run_id, fingerprint
     with db.transaction() as conn:
         client = _client(cid, conn)
         gst = conn.execute(
@@ -94,6 +152,11 @@ def _evaluate(cid, rid, gid, expected=None):
         portal = _source(conn, cid, period, gst["gstr2b_document_id"], "GSTR_2B")
         if register["file_hash"] == portal["file_hash"]:
             raise HTTPException(409, "Choose two distinct CSV originals.")
+        window = (
+            bank_periods._read(conn, range_id, cid) if range_id is not None else None
+        )
+        if window and window["status"] != "APPROVED":
+            raise HTTPException(409, "Use an independently approved range review.")
         daybook = db.get_document(report["daybook_id"], conn=conn)
         try:
             data = invoice_trace.trace(
@@ -101,6 +164,7 @@ def _evaluate(cid, rid, gid, expected=None):
                 verified_original(portal),
                 verified_original(daybook),
                 report,
+                window=window,
             )
         except invoice_trace.TraceError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -139,7 +203,8 @@ def _evaluate(cid, rid, gid, expected=None):
             if expected is None
             else "Generated bill allocation worksheet",
             "READ_ONLY",
-            f"GST run {gid} · Bank review {rid} · Evidence {digest}",
+            f"GST run {gid} · Bank review {rid} · Evidence {digest}"
+            + (f" · Range {range_id}" if range_id else ""),
             related_record_id=rid,
             conn=conn,
         )
@@ -152,6 +217,39 @@ def _evaluate(cid, rid, gid, expected=None):
             "Content-Disposition": f'attachment; filename="CA360-bill-allocations-{period}.csv"'
         },
     )
+
+
+def _worksheet_links(evidence, payments):
+    """Index by source row so overlapping alerts never duplicate a movement."""
+    cases = {v["case"] for v in payments}
+    rows = {}
+    for kind in ("reversal_groups", "reference_checks"):
+        for group in evidence.get(kind, []):
+            if not any(
+                r["period"] == evidence["period"] and r["case"] in cases
+                for r in group["rows"]
+            ):
+                continue
+            for r in group["rows"]:
+                _, link = rows.setdefault(
+                    (r["period"], r["row"]), (r, {"period": r["period"]})
+                )
+                if kind == "reversal_groups":
+                    link.update(
+                        reversal_group=group["group"],
+                        reversal_of=bank._cell(r["reversal_of"])
+                        if r.get("reversal_of")
+                        else "",
+                        reversal_check=group["status"],
+                    )
+                else:
+                    link.setdefault("reference_checks", []).append(
+                        f"{group['status']}-{group['group']}"
+                    )
+    for _, link in rows.values():
+        if "reference_checks" in link:
+            link["reference_checks"] = "|".join(link["reference_checks"])
+    return rows
 
 
 def _worksheet(evidence, digest):
@@ -185,6 +283,16 @@ def _worksheet(evidence, digest):
         "status",
         "reason",
     )
+    window = evidence.get("return_window")
+    if window or evidence.get("reversal_groups"):
+        fields += (
+            "reversal_group",
+            "reversal_of",
+            "reversal_check",
+            "return_evidence_inr",
+        )
+    if evidence.get("reference_checks"):
+        fields += ("reference_checks", "reference_evidence_inr")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(
@@ -193,7 +301,12 @@ def _worksheet(evidence, digest):
             "period": evidence["period"],
             "sha256": digest,
             "status": "REVIEW_ONLY",
-            "reason": "Separate payment, bank and allocation amounts. No entry posted.",
+            "reason": (
+                "See return_window for reviewed months. "
+                if window
+                else "Monthly evidence only. Other months are outside this trace. "
+            )
+            + "Separate payment, bank and allocation amounts. No entry posted.",
         }
     )
     for name, doc in evidence["sources"].items():
@@ -205,6 +318,16 @@ def _worksheet(evidence, digest):
                 "sha256": doc["sha256"],
             }
         )
+    if window:
+        writer.writerow(
+            {
+                "record": "return_window",
+                "source_id": bank._cell(window["review_id"]),
+                "period": window["from"] + " to " + window["through"],
+                "sha256": window["fingerprint"],
+            }
+        )
+    group_rows = _worksheet_links(evidence, payments)
     for v in sorted(payments, key=lambda r: r["row"]):
         common = {
             "daybook_row": v["row"],
@@ -226,6 +349,7 @@ def _worksheet(evidence, digest):
             writer.writerow(
                 {
                     **common,
+                    **group_rows.pop((evidence["period"], row["row"]), (None, {}))[1],
                     "record": "bank",
                     "statement_row": row["row"],
                     "date": row["date"],
@@ -245,4 +369,20 @@ def _worksheet(evidence, digest):
                     "linked_inr": a["amount"] if v["supported"] else None,
                 }
             )
+    for row, link in group_rows.values():
+        kind = "reversal" if "reversal_group" in link else "reference"
+        column = (
+            "return_evidence_inr" if kind == "reversal" else "reference_evidence_inr"
+        )
+        writer.writerow(
+            {
+                **link,
+                "record": kind + "_evidence",
+                "statement_row": row["row"],
+                "case": row["case"],
+                "date": row["date"],
+                "transaction": bank._cell(row["id"]),
+                column: row["amount"],
+            }
+        )
     return out.getvalue().encode("utf-8-sig")

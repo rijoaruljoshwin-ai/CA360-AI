@@ -1,0 +1,2 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs,running_balance,bank_opening,bank_closing,books_opening,books_closing
+BANK-77,2026-11-14,Practice bank,INR,20800,,PAY-77,19200,40000,19200,40000,19200

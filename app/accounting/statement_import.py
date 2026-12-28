@@ -12,7 +12,7 @@ VERSION = 1
 MEDIA = "application/vnd.ca360.statement"
 MAX_OPTIONS = 4096
 REQUIRED = ("transaction_id", "date", "debit", "credit")
-OPTIONAL = ("voucher_refs", "running_balance", "currency")
+OPTIONAL = ("voucher_refs", "running_balance", "currency", "reversal_of")
 ALIASES = {
     "transaction_id": {
         "transactionid",
@@ -40,6 +40,12 @@ ALIASES = {
     },
     "running_balance": {"balance", "runningbalance", "closingbalance", "balanceinr"},
     "currency": {"currency", "curr", "ccy", "currencycode"},
+    "reversal_of": {
+        "reversalof",
+        "reversaloftransactionid",
+        "reversaloftxnid",
+        "reversedtransactionid",
+    },
     # Never suggest a bank reference, cheque number or narration as a voucher.
     "voucher_refs": {"voucherrefs", "voucherno", "vouchernumber", "tallyvoucher"},
 }
@@ -75,7 +81,7 @@ def encode_options(options):
     ).encode()
 
 
-def _read(raw):
+def _read(raw, *, replay=False):
     if not 0 < len(raw) <= bank.MAX_BYTES:
         raise Error("Select a non-empty CSV up to 2 MiB.")
     try:
@@ -92,7 +98,10 @@ def _read(raw):
             raise Error("Use short, non-empty printable column headings.")
         if len({v.casefold() for v in names}) != len(names):
             raise Error("Remove duplicate column headings before mapping.")
-        if names in (bank.HEADER, bank.BALANCE_HEADER):
+        # Older importers treated the new eight-column header as a custom
+        # layout. On replay only, allow it through the normal mapping checks
+        # below. Any previously ignored return value still blocks the review.
+        if names in bank.TEMPLATES and not (replay and names == bank.REVERSAL_HEADER):
             raise Error("This is a CA360 template. Use the standard preview.")
         rows = []
         for n, row in enumerate(reader, 2):
@@ -168,9 +177,9 @@ def _day(value, fmt, n):
     return "-".join(reversed(parts))
 
 
-def convert(raw, book, options):
+def convert(raw, book, options, *, replay=False):
     """Preserve row positions. The bank engine checks dates, signs and controls."""
-    names, rows = _read(raw)
+    names, rows = _read(raw, replay=replay)
     expected = {
         "version",
         "source_sha256",
@@ -249,6 +258,19 @@ def convert(raw, book, options):
         and mapping["voucher_refs"] not in aliases["voucher_refs"]
     ):
         raise Error("Only explicit voucher headings can supply voucher numbers.")
+    reversal = aliases["reversal_of"]
+    # Preserve prior normalization and review fingerprints for unused blank
+    # columns. A single nonblank value requires the verified explicit mapping.
+    if "reversal_of" not in mapping and not any(
+        row[i] for i in reversal for row in rows
+    ):
+        reversal = []
+    if (reversal or "reversal_of" in mapping) and (
+        len(reversal) != 1 or reversal[0] != mapping.get("reversal_of")
+    ):
+        raise Error(
+            "Map the explicit Reversal Of heading to its original transaction ID column. Resolve duplicate reversal headings first."
+        )
     balances = options["balances"]
     extended = "running_balance" in mapping
     if (
@@ -269,7 +291,8 @@ def convert(raw, book, options):
     )
     out = io.StringIO(newline="")
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(bank.BALANCE_HEADER if extended else bank.HEADER)
+    header = bank.BALANCE_HEADER if extended else bank.HEADER
+    writer.writerow([*header, "reversal_of"] if reversal else header)
     for n, row in enumerate(rows, 2):
         values = {k: row[i] for k, i in mapping.items()}
         if values.get("currency", "INR") != "INR":
@@ -293,6 +316,8 @@ def convert(raw, book, options):
                     *(controls if n == 2 else [""] * 4),
                 ]
             )
+        if reversal:
+            fields.append(values["reversal_of"])
         writer.writerow(fields)
         if out.tell() > bank.MAX_BYTES:
             raise Error("Mapped CSV exceeds 2 MiB. Use a smaller statement.")

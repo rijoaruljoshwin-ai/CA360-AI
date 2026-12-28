@@ -3,7 +3,8 @@
 const traceDesk = (() => {
   const panel = $("trace-panel"), form = $("trace-form"), note = $("trace-note");
   const bank = $("trace-bank"), gst = $("trace-gst"), results = $("trace-results");
-  let sources = [], revision = 0;
+  const range = $("trace-range");
+  let sources = [], ranges = [], revision = 0;
 
   function clear() {
     revision++;
@@ -12,8 +13,10 @@ const traceDesk = (() => {
   function reset() {
     clear();
     sources = [];
+    ranges = [];
     bank.replaceChildren();
     gst.replaceChildren();
+    range.replaceChildren();
     note.textContent = "";
     form.hidden = panel.hidden = true;
     panel.open = false;
@@ -25,25 +28,35 @@ const traceDesk = (() => {
     for (const s of sources.filter(s => s.period === month)) {
       gst.add(new Option(s.id + " · " + s.register_name + " · " + s.portal_name, s.id));
     }
+    const choices = ranges.filter(r => r.monthly_ids.includes(bank.value));
+    range.replaceChildren();
+    if (choices.length) range.add(new Option("Choose the months to check", ""));
+    range.add(new Option("Selected month only", "monthly"));
+    for (const r of choices) range.add(new Option(r.from + " – " + r.through + " · " + r.id,r.id));
     note.textContent = month ? "Confirm both GST files and the bank review for " + month + "." :
       "Choose a bank review to see GST files from the same month.";
+    if (month) note.textContent += choices.length ?
+      " Choose a reviewed range to include later returns and repeated references." :
+      " No matching range in the latest 100 approved comparisons. This check covers the selected month only.";
   }
   bank.onchange = pairs;
-  gst.onchange = clear;
+  gst.onchange = range.onchange = clear;
   $("trace-load").onclick = () => run(async () => {
     clear();
     form.hidden = true;
     note.textContent = "";
     bank.replaceChildren();
     gst.replaceChildren();
+    range.replaceChildren();
     const version = revision, client_id = $("client").value;
     const query = "?" + new URLSearchParams({client_id});
-    const {runs} = await api("invoice-trace/sources" + query);
+    const available = await api("invoice-trace/sources" + query);
     const {reviews} = await api("reviews" + query);
     if (revision !== version || client_id !== $("client").value) return "Selection changed.";
-    sources = runs;
+    sources = available.runs;
+    ranges = available.ranges;
     bank.add(new Option("Choose an approved review",""));
-    const months = new Set(runs.map(r => r.period));
+    const months = new Set(sources.map(r => r.period));
     for (const r of reviews) {
       if (!r.bank_version || r.status !== "APPROVED" || !months.has(r.period)) continue;
       const option = new Option(r.period + " · " + r.id, r.id);
@@ -67,6 +80,8 @@ const traceDesk = (() => {
     const section = node("div", null, "bank-proof");
     section.append(node("p", v.kind + " " + v.voucher + " · Day Book row " + v.row + " · " + v.date +
       " · " + financialAmount(v.amount) + (v.supported ? " · " + v.party : " · Check bill allocation")));
+    if (v.return_check) section.append(node("p","Withheld for reversal review. Inspect the return group above.","financial-warning"));
+    if (v.reference_check) section.append(node("p","Check repeated references across months above.","financial-warning"));
     if (v.problem) section.append(node("p",v.problem,"financial-warning"));
     if (v.allocations) {
       section.append(node("p",v.supported ? "Declared bill amounts" : "Declared amounts withheld from all linked totals","meta"));
@@ -80,32 +95,32 @@ const traceDesk = (() => {
     }
     return section;
   }
-  function sharedEvidence(data) {
+  function sharedEvidence(data, held) {
     const byRow = new Map(data.shared_payments.map(v => [v.row,v]));
-    const held = data.unlinked.filter(v => v.problem);
-    if (!byRow.size && !held.length) return;
+    for (const [row,v] of held) byRow.set(row,v);
+    if (!byRow.size) return;
     const panel = node("section",null,"trace-payments");
     const detail = node("div");
     const title = node("h4","Multi-bill payments");
     const choice = field(panel,"Payment voucher","select","trace_payment");
     choice.append(new Option("Choose a voucher",""));
-    for (const v of data.shared_payments) {
-      choice.append(new Option(v.voucher + " · " + financialAmount(v.amount) + " · " +
-        v.allocations.length + " bills",String(v.row)));
+    for (const v of byRow.values()) {
+      const label = v.problem ? "Withheld · Row " + v.row : v.allocations.length + " bills";
+      choice.append(new Option(v.voucher + " · " + financialAmount(v.amount) + " · " + label,String(v.row)));
     }
-    choice.parentElement.hidden = !byRow.size;
     choice.onchange = () => {
       const record = byRow.get(Number(choice.value));
       detail.replaceChildren(...(record ? [voucher(record)] : []));
     };
-    panel.prepend(title,node("p",byRow.size + " linked · " + financialAmount(data.shared_total) +
-      " across linked payments · " + held.length + " withheld"));
+    panel.prepend(title,node("p",data.shared_payments.length + " linked · " + financialAmount(data.shared_total) +
+      " across linked payments · " + held.size + " withheld"));
     const download = node("button","Download allocation worksheet","secondary");
     download.type = "button";
     download.onclick = () => run(async () => {
       const current = revision;
       const query = new URLSearchParams({client_id:data.client_id,review_id:data.review_id,
         run_id:data.run_id,fingerprint:data.fingerprint});
+      if (data.return_window) query.set("range_id",data.return_window.review_id);
       const csv = await api("invoice-trace/allocations?" + query,undefined,true);
       if (revision !== current || data.client_id !== $("client").value) return "Selection changed.";
       saveDownload(csv,"CA360-bill-allocations-" + data.period + ".csv");
@@ -114,9 +129,10 @@ const traceDesk = (() => {
     panel.append(detail,download,node("p","The CSV separates payment totals, bank rows and invoice shares. Do not sum across record types.","meta"));
     results.append(panel);
     return v => {
-      if (!v.allocation) return voucher(v);
+      if (!v.allocation && !held.has(v.row)) return voucher(v);
       const section = node("div",null,"bank-proof");
-      const button = node("button","Inspect payment " + v.voucher,"secondary");
+      const caption = held.has(v.row) ? "Inspect withheld payment " : "Inspect payment ";
+      const button = node("button",caption + v.voucher,"secondary");
       button.type = "button";
       button.onclick = () => {
         choice.value = String(v.row);
@@ -132,12 +148,13 @@ const traceDesk = (() => {
         back.focus();
         panel.scrollIntoView({block:"start"});
       };
-      section.append(node("p","Invoice share " + financialAmount(v.amount) + " · Day Book row " +
-        v.row + " · Bill " + v.allocation + " · " + v.date),button);
+      if (v.allocation) section.append(node("p","Invoice share " + financialAmount(v.amount) +
+        " · Day Book row " + v.row + " · Bill " + v.allocation + " · " + v.date));
+      section.append(button);
       return section;
     };
   }
-  function card(item, payment) {
+  function card(item, payment, held) {
     const el = node("details", null, "bank-case");
     el.append(node("summary",item.invoice + " · " + item.gstin + " · " +
       (item.status === "review" ? "Review" : "Selected evidence agrees")));
@@ -146,6 +163,8 @@ const traceDesk = (() => {
       for (const issue of item.issues) el.append(node("p", issue, "financial-warning"));
       if (item.conflicting_rows.length) {
         el.append(node("p","Check Day Book rows " + item.conflicting_rows.join(", "),"meta"));
+        const rows = item.conflicting_rows.filter(n => held.has(n));
+        appendRows(el, rows, n => payment(held.get(n)));
       }
       for (const [label, rows] of [["Register", item.register], ["GSTR-2B", item.gstr2b]]) {
         appendRows(el, rows, row => node("p", label + " row " + row.row + " · " + row.invoice + " · " + row.date +
@@ -172,11 +191,23 @@ const traceDesk = (() => {
       node("p",(data.counts.review || 0) + " to review · " + (data.counts.consistent || 0) +
         " with consistent evidence · " + data.bank_exceptions + " bank exceptions across the statement"),
       node("p","Read-only comparison. Check advances, withholding, adjustments and other months. A difference alone cannot establish debt, payment clearance or tax credit eligibility.","meta"),proof);
-    const payment = sharedEvidence(data) || voucher;
-    if (data.unlinked.length) {
+    if (data.return_window) {
+      const scope = data.return_window;
+      proof.append(node("p","Reversal review " + scope.review_id + " · " + scope.fingerprint,"meta"));
+      results.append(node("p","Declared returns checked from " + scope.from + " through " + scope.through +
+        ". Cross-month reference checks are included. Purchase and payment amounts cover " + data.period + " only.","meta"));
+    } else {
+      results.append(node("p","Monthly evidence only. Returns in other months are outside this comparison.","financial-warning"));
+    }
+    bankDesk.returnsPanel(results,data.reversal_groups);
+    bankDesk.returnsPanel(results,data.reference_checks,true);
+    const held = new Map(data.unlinked.filter(v => v.problem).map(v => [v.row,v]));
+    const payment = sharedEvidence(data,held) || voucher;
+    const manual = data.unlinked.filter(v => !v.problem);
+    if (manual.length) {
       const unmatched = node("details",null,"bank-proof");
-      unmatched.append(node("summary",data.unlinked.length + " vouchers requiring manual allocation","financial-warning"));
-      appendRows(unmatched,data.unlinked,voucher);
+      unmatched.append(node("summary",manual.length + " vouchers requiring manual allocation","financial-warning"));
+      appendRows(unmatched,manual,voucher);
       results.append(unmatched);
     }
     const rows = node("div");
@@ -185,7 +216,7 @@ const traceDesk = (() => {
     results.append(rows);
     select.onchange = () => {
       rows.replaceChildren();
-      financialPages(rows,data.items.filter(i => !select.value || i.status === select.value),i => card(i,payment),"No invoices in this filter.");
+      financialPages(rows,data.items.filter(i => !select.value || i.status === select.value),i => card(i,payment,held),"No invoices in this filter.");
     };
     select.onchange();
     const close = node("button","Clear trace","secondary");
@@ -197,9 +228,12 @@ const traceDesk = (() => {
     run(async () => {
       clear();
       const version = revision, client_id = $("client").value, review_id = bank.value, run_id = gst.value;
-      const data = await api("invoice-trace/compare?" + new URLSearchParams({client_id,review_id,run_id}));
+      const query = new URLSearchParams({client_id,review_id,run_id});
+      if (range.value !== "monthly") query.set("range_id",range.value);
+      const data = await api("invoice-trace/compare?" + query);
       if (revision !== version || client_id !== $("client").value || data.client_id !== client_id ||
-          data.review_id !== bank.value || data.run_id !== gst.value) return "Selection changed.";
+          data.review_id !== bank.value || data.run_id !== gst.value ||
+          (data.return_window?.review_id || "monthly") !== range.value) return "Selection changed.";
       show(data);
       return "Trace ready. No records changed.";
     });

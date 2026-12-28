@@ -6,14 +6,15 @@ const bankDesk = (() => {
   const book = $("bank-book"), file = $("bank-file");
   const labels = {
     matched:"Matched", split:"Split or combined", partial:"Partial payment", excess:"Excess amount",
-    duplicate:"Possible duplicate", candidate:"Possible match", ambiguous:"Ambiguous",
+    reversal:"Check reversal",duplicate:"Possible duplicate", candidate:"Possible match", ambiguous:"Ambiguous",
     conflict:"Conflict", book_review:"Check Day Book", bank_only:"Bank only", books_only:"Books only"
   };
   const mappedType = "application/vnd.ca360.statement";
   const mapper = $("bank-mapping");
   const labelsForColumns = {
     transaction_id:"Transaction ID",date:"Posting date",debit:"Debit / withdrawal",credit:"Credit / deposit",
-    running_balance:"Running balance",currency:"Currency",voucher_refs:"Tally voucher numbers"
+    running_balance:"Running balance",currency:"Currency",voucher_refs:"Tally voucher numbers",
+    reversal_of:"Reversal of · Original transaction ID"
   };
   let mapping = null;
   function forgetMapping() {
@@ -35,10 +36,14 @@ const bankDesk = (() => {
     const columns = {};
     for (const [key,label] of Object.entries(labelsForColumns)) {
       const column = field(choices,label,"select","map_" + key);
-      column.required = !["running_balance","currency","voucher_refs"].includes(key);
+      column.required = !["running_balance","currency","voucher_refs","reversal_of"].includes(key);
       column.add(new Option(column.required ? "Choose a column" : "Not supplied",""));
       info.columns.forEach((name,index) => column.add(new Option((index+1) + " · " + name,String(index))));
       if (info.suggestions[key] !== undefined) column.value = String(info.suggestions[key]);
+      if (key === "reversal_of" && info.suggestions[key] !== undefined) {
+        column.required = true;
+        column.options[0].text = "Select the original transaction ID column";
+      }
       columns[key] = column;
     }
     const balances = node("div",null,"row"), controls = {};
@@ -69,7 +74,7 @@ const bankDesk = (() => {
       message("Mapping removed. Choose a CA360 template CSV.");
     };
     mapper.replaceChildren(title,node("p",info.period + " · " + info.row_count + " statement rows · " +
-      "Check all suggestions. Use only explicit Tally voucher numbers. Never use narration or a cheque number as a voucher reference.","meta"),
+      "Check all suggestions. Use only explicit Tally voucher numbers. Use Reversal Of only for an explicit original bank transaction ID. Never use narration or a cheque number as a voucher reference.","meta"),
       choices,balances,confirm,cancel);
     mapper.hidden = false;
     mapping = {info,ledger,format,columns,controls,check};
@@ -100,6 +105,10 @@ const bankDesk = (() => {
       return "Selection changed.";
     mapFields(info);
     return "Review the column choices. Nothing saved.";
+  });
+  $("bank-return-files").onclick = () => run(async () => {
+    saveDownload(await api("bank/sample?returns=true",undefined,true),"CA360-return-exercise.zip");
+    return "Extract the ZIP and start with RETURN-EXERCISE.md.";
   });
   $("bank-mapped-template").onclick = () => run(async () => {
     saveDownload(await api("bank/sample?mapped=true",undefined,true),"synthetic_statement_export_nov2026.csv");
@@ -177,6 +186,56 @@ const bankDesk = (() => {
       card.append(download);
     }
   }
+  function returnsPanel(parent, groups, references = false) {
+    if (!groups?.length) return;
+    const proof = node("details", null, "bank-proof return-evidence");
+    proof.open = true;
+    const heading = references ? "References across months" : "Declared reversals";
+    const note = references ?
+      "Check the source rows before allocating a payment. A repeated reference alone does not establish a duplicate or reversal." :
+      "Both movements remain in the statement. A zero net amount does not confirm clearance. Check the original, any return and any replacement payment.";
+    proof.append(node("summary",heading + " · " + groups.length + " to check","financial-warning"),node("p",note,"meta"));
+    const names = {repeated_id:"Repeated transaction ID",outside_voucher:"Voucher in another month",
+      offset:"Amounts offset",partial:"Partial offset",excess:"Excess return",
+      missing:"Original missing",ambiguous:"Ambiguous reference",conflict:"Direction or date conflict"};
+    const list = node("div");
+    const query = field(proof,references ? "Find a repeated reference" : "Find a return by transaction or voucher",
+      "input",references ? "reference_search" : "reversal_search");
+    query.type = "search";
+    query.autocomplete = "off";
+    query.parentElement.hidden = groups.length === 1;
+    function line(r) {
+      const row = node("div",null,"bank-line");
+      row.append(node("b",r.id),node("b",financialAmount(r.amount)),
+        node("span",r.date + " · CSV row " + r.row + " · Case " + r.case + " · " +
+          (r.reversal_of ? "Reversal of " + r.reversal_of : "Statement transaction") +
+          (r.refs ? " · Voucher " + r.refs : ""),"meta"));
+      return row;
+    }
+    function groupCard(group) {
+      const card = node("details",null,references ? "bank-proof reference-group" : "bank-proof return-group");
+      card.append(node("summary",(references ? "Check " : "Group ") + group.group + " · " + names[group.status] +
+        (references ? "" : " · Net " + financialAmount(group.net)) + " · " + group.rows.length + " rows"));
+      card.ontoggle = () => {
+        if (!card.open || card.childElementCount > 1) return;
+        card.append(node("p",group.reason));
+        if (group.rows.length > 20) financialPages(card,group.rows,line,"");
+        else card.append(...group.rows.map(line));
+      };
+      return card;
+    }
+    function draw() {
+      const key = query.value.trim().toLowerCase();
+      const matches = key ? groups.filter(g => g.rows.some(r =>
+        [r.id,r.reversal_of,r.refs].some(x => x && x.toLowerCase().includes(key)))) : groups;
+      list.replaceChildren();
+      financialPages(list,matches,groupCard,"No matching references found.");
+    }
+    query.oninput = draw;
+    draw();
+    proof.append(list);
+    parent.append(proof);
+  }
   function resultCase(item) {
     const entry = node("details",null,"bank-case");
     const summary = node("summary");
@@ -185,6 +244,7 @@ const bankDesk = (() => {
       node("span",item.bank[0]?.id || item.books[0]?.id || "No reference"),
       node("span","Difference " + financialAmount(item.difference)));
     entry.append(summary,node("p",item.reason));
+    if (item.reversal_groups) entry.append(node("p","Reversal groups · " + item.reversal_groups.join(", "),"financial-warning"));
     entry.ontoggle = () => {
       if (!entry.open || entry.querySelector(".bank-lines")) return;
       const evidence = node("div",null,"bank-lines");
@@ -197,6 +257,7 @@ const bankDesk = (() => {
           const line = node("div",null,"bank-line");
           line.append(node("b",row.id || "No number"),node("b",financialAmount(row.amount)),
             node("span",row.date + " · " + ref,"meta"));
+          if (row.reversal_of) line.append(node("span","Reversal of " + row.reversal_of,"financial-warning"));
           if (row.running_balance != null) line.append(node("span","Running balance " + financialAmount(row.running_balance),"meta"));
           return line;
         };
@@ -341,6 +402,7 @@ const bankDesk = (() => {
     results.append(node("p",data.client_name + " · " + (source ? "Preview" : words(data.status)) +
       " · " + data.bank_rows + " statement rows · " + data.book_rows + " vouchers","meta"));
     if (data.statement_import) results.append(mappingProof(data.statement_import));
+    returnsPanel(results,data.reversal_groups);
     if (data.balances) showBalances(data);
     else showMovements(data);
     if (data.exceptions) {
@@ -379,7 +441,7 @@ const bankDesk = (() => {
       const filtered = data.cases.filter(c => {
         if (status.value === "exceptions" && ["matched","split"].includes(c.status)) return false;
         if (!["all","exceptions",c.status].includes(status.value)) return false;
-        return !q || [...c.bank,...c.books].some(r => (r.id + " " + (r.refs || "")).toLowerCase().includes(q));
+        return !q || [...c.bank,...c.books].some(r => (r.id + " " + (r.refs || "") + " " + (r.reversal_of || "")).toLowerCase().includes(q));
       });
       list.replaceChildren();
       financialPages(list,filtered,resultCase,"No cases match these filters.");
@@ -454,5 +516,5 @@ const bankDesk = (() => {
       return "Bank template ready.";
     });
   }
-  return {reset,populate,addReview,movement};
+  return {reset,populate,addReview,movement,returnsPanel};
 })();

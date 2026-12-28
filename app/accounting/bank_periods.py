@@ -4,7 +4,7 @@ from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date
 
-from app.accounting import tally
+from app.accounting import reversals, tally
 from app.accounting.bank import BALANCE_VERSION, CLOSED, voucher_key
 from app.accounting.financial_intelligence import money
 
@@ -131,15 +131,6 @@ def _ageing(targets):
     ]
 
 
-def _statement_entry(period, number, case, row):
-    return {
-        "period": period,
-        "case": number,
-        "source_status": case["status"],
-        **{key: row[key] for key in ("row", "date", "amount", "id", "refs")},
-    }
-
-
 def _assess(item, later, reused, duplicate, broken):
     remaining = _units(item["outstanding"])
     item["candidate_balance"] = None
@@ -148,6 +139,11 @@ def _assess(item, later, reused, duplicate, broken):
         return (
             "discontinuity",
             "Bank or book balances do not continue across the selected months.",
+        )
+    if item.get("reversal_groups"):
+        return (
+            "conflict",
+            "A declared bank reversal affects the original or later evidence. Inspect the return before allocating any amount.",
         )
     if item.get("instrument_check"):
         return (
@@ -286,7 +282,7 @@ def compare(sources):
             lost_continuity = True
         for n, case in enumerate(run["cases"], 1):
             for row in case["bank"]:
-                entry = _statement_entry(period, n, case, row)
+                entry = reversals.entry(period, n, case, row)
                 payments[row["id"].casefold()].append(entry)
                 for key in row["refs"].split("|"):
                     if key.strip():
@@ -328,7 +324,7 @@ def compare(sources):
                     **({"instrument_check": "incomplete"} if incomplete else {}),
                     "outstanding": money(-_units(case["difference"])),
                     "original_bank": [
-                        _statement_entry(period, n, case, r) for r in case["bank"]
+                        reversals.entry(period, n, case, r) for r in case["bank"]
                     ],
                 }
             )
@@ -336,6 +332,10 @@ def compare(sources):
         key for key, group in payments.items() if len({r["period"] for r in group}) > 1
     }
     alerts = _reference_alerts(closed, voucher_counts, by_ref)
+    # Re-run against this window. An unmatched return in January can point
+    # to a December debit even if neither row carries a voucher reference.
+    groups = reversals.analyse(r for rows in payments.values() for r in rows)
+    by_row = {(r["period"], r["row"]): g["group"] for g in groups for r in g["rows"]}
     year, month = map(int, months[-1]["period"].split("-"))
     cutoff = date(year, month, monthrange(year, month)[1])
     for item in targets:
@@ -351,6 +351,13 @@ def compare(sources):
         if earlier:
             item["earlier"] = earlier
         later = [r for r in entries if r["period"] > item["period"]]
+        links_to_returns = {
+            by_row[r["period"], r["row"]]
+            for r in [*item["original_bank"], *later]
+            if (r["period"], r["row"]) in by_row
+        }
+        if links_to_returns:
+            item["reversal_groups"] = sorted(links_to_returns)
         original_reused = any(
             r["id"].casefold() in repeated for r in item["original_bank"]
         )
@@ -373,4 +380,5 @@ def compare(sources):
         "repeated_ids": [payments[k] for k in sorted(repeated)],
         # Retain fingerprints of reviews with no new findings.
         **({"reference_alerts": alerts} if alerts else {}),
+        **({"reversal_groups": groups} if groups else {}),
     }

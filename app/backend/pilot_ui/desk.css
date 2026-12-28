@@ -99,3 +99,7 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 .trace-payments h4{margin:0;color:#075d54}
 .trace-payments .bank-proof{background:white;border-radius:8px}
 .trace-payments .bank-proof p{margin:6px 0}
+
+.return-evidence{border-left:4px solid #b47217;background:#fffaf1}
+.return-evidence .return-group,.return-evidence .reference-group{background:white}
+.return-evidence .bank-line{font-variant-numeric:tabular-nums}

@@ -174,6 +174,10 @@ def _submit(request, selected):
         earlier = sum(bool(item.get("earlier")) for item in report["items"])
         if earlier:
             summary += f" Prior references on outstanding items · {earlier}."
+        if report.get("reversal_groups"):
+            summary += (
+                f" Bank reversal groups · {len(report['reversal_groups'])} to check."
+            )
         if not report["continuity"]:
             summary += " Approval blocked. Check month-end balances."
         rid = "rev-" + uuid4().hex
@@ -230,7 +234,7 @@ def _read(conn, rid, cid):
         raise HTTPException(409, "Check the original cross-period review version.")
     try:
         ids = json.loads(link["sources"])
-    except ValueError as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise HTTPException(409, "Saved comparison sources unavailable.") from exc
     report = _calculate(conn, cid, ids)
     if (
@@ -337,6 +341,10 @@ def report_csv(report):
         "references",
         "source_status",
     ]
+    if report.get("reversal_groups"):
+        fields.extend(
+            ["reversal_of", "reversal_group", "reversal_check", "reversal_net_inr_once"]
+        )
     writer = csv.DictWriter(output, fields, quoting=csv.QUOTE_ALL)
     writer.writeheader()
     meta = {
@@ -383,11 +391,12 @@ def report_csv(report):
         meta.pop("note_once", None)
         bridge = {}
 
-    def transaction(kind, row, item=None):
+    def transaction(kind, row, item=None, **extra):
         writer.writerow(
             {
                 **meta,
                 "record": kind,
+                **extra,
                 "item": item,
                 "month": row["period"],
                 "case": row["case"],
@@ -459,6 +468,19 @@ def report_csv(report):
             transaction("matched_bank", row, n)
         for row in warning["outside"]:
             transaction("outside_reference", row, n)
+    for group in report.get("reversal_groups", []):
+        for i, row in enumerate(group["rows"]):
+            transaction(
+                "reversal_evidence",
+                row,
+                reversal_group=group["group"],
+                reversal_check=group["status"],
+                reason=group["reason"],
+                reversal_of=bank._cell(row["reversal_of"])
+                if row.get("reversal_of")
+                else "",
+                reversal_net_inr_once=group["net"] if not i else None,
+            )
     for group in report["repeated_ids"]:
         for row in group:
             transaction("repeated_id", row)

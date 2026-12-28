@@ -115,6 +115,11 @@
 <details id="bank-panel" hidden>
 <summary>Bank reconciliation · Compare statement with Tally</summary>
 <form id="bank-form">
+<details class="bank-proof">
+<summary>Practice a returned payment</summary>
+<p class="meta">Follow a ₹20,800 supplier payment from November to its December return. Extract the seven synthetic inputs and open RETURN-EXERCISE.md for the steps. Use a separate reviewer.</p>
+<button type="button" id="bank-return-files" class="secondary">Download return exercise ZIP</button>
+</details>
 <p id="bank-empty" class="meta">Save a Tally Day Book for this client first. For practice, use the November 2026 sample above.</p>
 <div id="bank-inputs" hidden>
 <div class="row">
@@ -126,7 +131,7 @@
 <button type="button" id="bank-map" class="secondary">Map statement columns</button>
 <button type="button" id="bank-mapped-template" class="secondary">Download practice statement</button>
 </div>
-<p class="meta">For other CSV layouts, select a file and choose Map statement columns. The practice statement uses DD/MM/YYYY and Practice bank. Bank balances are 10,000.00 and 13,614.60. Book balances are 10,200.00 and 13,600.00.</p>
+<p class="meta">For declared returns, append a reversal_of column to either template. Enter the original transaction ID only on the return row. For other CSV layouts, select a file and choose Map statement columns. The practice statement uses DD/MM/YYYY and Practice bank. Bank balances are 10,000.00 and 13,614.60. Book balances are 10,200.00 and 13,600.00.</p>
 <section id="bank-mapping" hidden></section>
 <div class="row"><button>Preview bank reconciliation</button>
 <button type="button" id="bank-sample" class="secondary">Try November bank statement</button>
@@ -184,6 +189,7 @@
 <div class="row">
 <label>Approved bank review<select id="trace-bank" required></select></label>
 <label>GST source pair<select id="trace-gst" required></select></label>
+<label>Bank evidence period<select id="trace-range" required></select></label>
 </div>
 <button>Trace selected invoices</button>
 </form>

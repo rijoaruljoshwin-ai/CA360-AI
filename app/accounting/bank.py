@@ -5,6 +5,7 @@ import io
 from collections import Counter, defaultdict
 from datetime import date
 
+from app.accounting import reversals
 from app.accounting.financial_intelligence import IDENTIFIER as CODE
 from app.accounting.financial_intelligence import money, paise, valid_date
 
@@ -25,6 +26,9 @@ HEADER = [
 ]
 CONTROL_FIELDS = ["bank_opening", "bank_closing", "books_opening", "books_closing"]
 BALANCE_HEADER = [*HEADER, "running_balance", *CONTROL_FIELDS]
+REVERSAL_HEADER = [*HEADER, "reversal_of"]
+BALANCE_REVERSAL_HEADER = [*BALANCE_HEADER, "reversal_of"]
+TEMPLATES = (HEADER, BALANCE_HEADER, REVERSAL_HEADER, BALANCE_REVERSAL_HEADER)
 CLOSED = {"matched", "split"}
 
 
@@ -132,7 +136,7 @@ def _statement(raw, period):
             io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True
         )
         header = next(reader, None)
-        if header not in (HEADER, BALANCE_HEADER):
+        if header not in TEMPLATES:
             raise StatementError("Use the bank template and its exact column order.")
         for n, values in enumerate(reader, 2):
             if n > MAX_ROWS + 1:
@@ -183,8 +187,14 @@ def _statement(raw, period):
                     "keys": tuple(sorted(keys)),
                 }
             )
-            if header == BALANCE_HEADER:
-                running, *declared = fields[len(HEADER) :]
+            if header[-1] == "reversal_of" and fields[-1]:
+                if not CODE.fullmatch(fields[-1]):
+                    raise StatementError(
+                        f"Use a single original transaction ID for the reversal on CSV row {n}."
+                    )
+                records[-1]["reversal_of"] = fields[-1]
+            if header in (BALANCE_HEADER, BALANCE_REVERSAL_HEADER):
+                running, *declared = fields[len(HEADER) : len(BALANCE_HEADER)]
                 if n == 2:
                     controls = {
                         k: _balance(v, n)
@@ -457,6 +467,7 @@ def reconcile(raw: bytes, daybook: dict):
     raw_total = sum(r["amount"] for r in bank)
     available = [p for p in books if p["amount"] is not None]
     book_total = sum(p["amount"] for p in available)
+    groups = reversals.flag_month(cases, daybook["period"])
     summary = Counter(c["status"] for c in cases)
     report = {}
     if controls is not None:
@@ -468,6 +479,7 @@ def reconcile(raw: bytes, daybook: dict):
     # Keep v1 evidence byte-for-byte compatible with previously saved comparisons.
     return {
         **report,
+        **({"reversal_groups": groups} if groups else {}),
         "version": BALANCE_VERSION if controls is not None else VERSION,
         "period": daybook["period"],
         "ledger": ledger,
