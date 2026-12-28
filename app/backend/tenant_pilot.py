@@ -81,6 +81,7 @@ ROUTES = {
             "/api/activity",
             "/api/invoice-trace/sources",
             "/api/invoice-trace/compare",
+            "/api/invoice-trace/allocations",
             "/api/bank/runs/{review_id}",
             "/api/bank/runs/{review_id}/report",
             "/api/bank/periods/{review_id}",

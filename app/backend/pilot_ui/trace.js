@@ -67,6 +67,12 @@ const traceDesk = (() => {
     const section = node("div", null, "bank-proof");
     section.append(node("p", v.kind + " " + v.voucher + " · Day Book row " + v.row + " · " + v.date +
       " · " + financialAmount(v.amount) + (v.supported ? " · " + v.party : " · Check bill allocation")));
+    if (v.problem) section.append(node("p",v.problem,"financial-warning"));
+    if (v.allocations) {
+      section.append(node("p",v.supported ? "Declared bill amounts" : "Declared amounts withheld from all linked totals","meta"));
+      appendRows(section,v.allocations,a => node("p","Bill " + a.position + " · " + a.invoice +
+        " · " + a.gstin + " · " + financialAmount(a.amount)));
+    }
     if (v.bank_status) {
       section.append(node("p", (v.case ? "Bank case " + v.case + " · " : "") + words(v.bank_status), "meta"));
       appendRows(section, v.bank, b => node("p","Statement row " + b.row + " · " + b.id + " · " +
@@ -74,7 +80,64 @@ const traceDesk = (() => {
     }
     return section;
   }
-  function card(item) {
+  function sharedEvidence(data) {
+    const byRow = new Map(data.shared_payments.map(v => [v.row,v]));
+    const held = data.unlinked.filter(v => v.problem);
+    if (!byRow.size && !held.length) return;
+    const panel = node("section",null,"trace-payments");
+    const detail = node("div");
+    const title = node("h4","Multi-bill payments");
+    const choice = field(panel,"Payment voucher","select","trace_payment");
+    choice.append(new Option("Choose a voucher",""));
+    for (const v of data.shared_payments) {
+      choice.append(new Option(v.voucher + " · " + financialAmount(v.amount) + " · " +
+        v.allocations.length + " bills",String(v.row)));
+    }
+    choice.parentElement.hidden = !byRow.size;
+    choice.onchange = () => {
+      const record = byRow.get(Number(choice.value));
+      detail.replaceChildren(...(record ? [voucher(record)] : []));
+    };
+    panel.prepend(title,node("p",byRow.size + " linked · " + financialAmount(data.shared_total) +
+      " across linked payments · " + held.length + " withheld"));
+    const download = node("button","Download allocation worksheet","secondary");
+    download.type = "button";
+    download.onclick = () => run(async () => {
+      const current = revision;
+      const query = new URLSearchParams({client_id:data.client_id,review_id:data.review_id,
+        run_id:data.run_id,fingerprint:data.fingerprint});
+      const csv = await api("invoice-trace/allocations?" + query,undefined,true);
+      if (revision !== current || data.client_id !== $("client").value) return "Selection changed.";
+      saveDownload(csv,"CA360-bill-allocations-" + data.period + ".csv");
+      return "Allocation worksheet downloaded for review.";
+    });
+    panel.append(detail,download,node("p","The CSV separates payment totals, bank rows and invoice shares. Do not sum across record types.","meta"));
+    results.append(panel);
+    return v => {
+      if (!v.allocation) return voucher(v);
+      const section = node("div",null,"bank-proof");
+      const button = node("button","Inspect payment " + v.voucher,"secondary");
+      button.type = "button";
+      button.onclick = () => {
+        choice.value = String(v.row);
+        choice.onchange();
+        const back = node("button","Return to invoice","secondary");
+        back.type = "button";
+        back.onclick = () => {
+          if (button.isConnected) button.focus();
+          else choice.focus();
+          back.remove();
+        };
+        detail.prepend(back);
+        back.focus();
+        panel.scrollIntoView({block:"start"});
+      };
+      section.append(node("p","Invoice share " + financialAmount(v.amount) + " · Day Book row " +
+        v.row + " · Bill " + v.allocation + " · " + v.date),button);
+      return section;
+    };
+  }
+  function card(item, payment) {
     const el = node("details", null, "bank-case");
     el.append(node("summary",item.invoice + " · " + item.gstin + " · " +
       (item.status === "review" ? "Review" : "Selected evidence agrees")));
@@ -91,7 +154,7 @@ const traceDesk = (() => {
       el.append(node("p", "Register less GSTR-2B · Taxable " + financialAmount(item.base_difference) +
         " · Tax " + financialAmount(item.tax_difference)));
       appendRows(el, item.purchases, voucher);
-      appendRows(el, item.payments, voucher);
+      appendRows(el, item.payments, payment);
       el.append(node("p", "Linked debits " + financialAmount(item.linked_amount) +
         " · Gross less linked debits " + financialAmount(item.gross_less_linked)));
     };
@@ -109,9 +172,10 @@ const traceDesk = (() => {
       node("p",(data.counts.review || 0) + " to review · " + (data.counts.consistent || 0) +
         " with consistent evidence · " + data.bank_exceptions + " bank exceptions across the statement"),
       node("p","Read-only comparison. Check advances, withholding, adjustments and other months. A difference alone cannot establish debt, payment clearance or tax credit eligibility.","meta"),proof);
+    const payment = sharedEvidence(data) || voucher;
     if (data.unlinked.length) {
       const unmatched = node("details",null,"bank-proof");
-      unmatched.append(node("summary",data.unlinked.length + " vouchers without a usable supplier and bill reference","financial-warning"));
+      unmatched.append(node("summary",data.unlinked.length + " vouchers requiring manual allocation","financial-warning"));
       appendRows(unmatched,data.unlinked,voucher);
       results.append(unmatched);
     }
@@ -121,7 +185,7 @@ const traceDesk = (() => {
     results.append(rows);
     select.onchange = () => {
       rows.replaceChildren();
-      financialPages(rows,data.items.filter(i => !select.value || i.status === select.value),card,"No invoices in this filter.");
+      financialPages(rows,data.items.filter(i => !select.value || i.status === select.value),i => card(i,payment),"No invoices in this filter.");
     };
     select.onchange();
     const close = node("button","Clear trace","secondary");

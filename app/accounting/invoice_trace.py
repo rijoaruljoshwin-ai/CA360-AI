@@ -18,7 +18,7 @@ from app.accounting.financial_intelligence import (
     valid_date,
 )
 
-VERSION = 1
+VERSION = 2
 GSTIN = re.compile(r"[A-Za-z0-9]{15}")
 COLUMNS = {
     "supplier_gstin",
@@ -113,43 +113,66 @@ def _register(raw, month, label):
 
 
 def _bill(xml, row, ledger):
-    """Accept one party bill allocation, never an inferred portion of a payment."""
+    """Validate the entire party line before using any individual bill."""
     field = tally._field
     purchase = row["category"] == "Purchase"
-    allocations = list(xml.iter("BILLALLOCATIONS.LIST"))
+    bills = list(xml.iter("BILLALLOCATIONS.LIST"))
     reference = field(xml, "REFERENCE") if purchase else ""
-    number = field(allocations[0], "NAME") if len(allocations) == 1 else ""
-    key = _key(field(xml, "PARTYGSTIN"), number or reference)
-    if not key:
-        return None, False
+    supplier = field(xml, "PARTYGSTIN")
+    number = field(bills[0], "NAME") if len(bills) == 1 else ""
+    key = _key(supplier, number or reference)
     entries = [e for e in xml if e.tag in tally._LEDGERS]
     party = field(xml, "PARTYLEDGERNAME")
     lines = [e for e in entries if field(e, "LEDGERNAME") == party]
     if (
         row["status"] != "included"
-        or len(allocations) != 1
-        or not number
+        or not bills
+        or len(bills) > tally.MAX_LINES
+        or (purchase and len(bills) != 1)
         or not party
         or party == ledger
         or len(lines) != 1
-        or allocations[0] not in lines[0]
+        or lines[0].findall("BILLALLOCATIONS.LIST") != bills
         or len(entries) != len(row["lines"])
-        or (reference and _key(key[0], reference) != key)
+        or (reference and _key(supplier, reference) != key)
     ):
-        return key, False
-    bill = allocations[0]
-    amount = tally._paise(field(bill, "AMOUNT"))
-    if (
-        field(bill, "BILLTYPE") != ("New Ref" if purchase else "Agst Ref")
-        or field(bill, "CURRENCYNAME").casefold() not in {"", "inr", "₹", "rs", "rs."}
-        or not amount
-        or amount != tally._paise(field(lines[0], "AMOUNT"))
-        or abs(amount) != tally._paise(row["credit"])
-        or (amount > 0) != purchase
-    ):
-        return key, False
+        return key, False, []
     has_bank = any(field(e, "LEDGERNAME") == ledger for e in entries)
-    return key, (not has_bank if purchase else has_bank and len(entries) == 2)
+    if (purchase and has_bank) or (
+        not purchase and (not has_bank or len(entries) != 2)
+    ):
+        return key, False, []
+    parts = []
+    seen = set()
+    total = 0
+    for n, bill in enumerate(bills, 1):
+        bill_key = _key(supplier, field(bill, "NAME"))
+        amount = tally._paise(field(bill, "AMOUNT"))
+        if (
+            not bill_key
+            or bill_key in seen
+            or field(bill, "BILLTYPE") != ("New Ref" if purchase else "Agst Ref")
+            or field(bill, "CURRENCYNAME").casefold()
+            not in {"", "inr", "₹", "rs", "rs."}
+            or not amount
+            or (amount > 0) != purchase
+        ):
+            return key, False, []
+        seen.add(bill_key)
+        total += amount
+        parts.append(
+            {
+                "position": n,
+                "gstin": bill_key[0],
+                "invoice": bill_key[1],
+                "amount": money(abs(amount)),
+            }
+        )
+    if total != tally._paise(field(lines[0], "AMOUNT")) or abs(total) != tally._paise(
+        row["credit"]
+    ):
+        return key, False, []
+    return key, True, parts if len(parts) > 1 else []
 
 
 def _conflicts(xml):
@@ -187,10 +210,20 @@ def _postings(raw, monthly, book):
             "amount": row["credit"],
         }
         try:
-            key, supported = _bill(xml, row, monthly["ledger"])
+            key, supported, parts = _bill(xml, row, monthly["ledger"])
         except tally.DayBookError:
-            key, supported = None, False
+            key, supported, parts = None, False, []
         entry["supported"] = supported
+        if parts:
+            entry["allocations"] = parts
+        elif (
+            payment
+            and not supported
+            and len(list(xml.iter("BILLALLOCATIONS.LIST"))) > 1
+        ):
+            entry["problem"] = (
+                "Check the bill names, allocation types, currency, signs and total against the supplier line."
+            )
         if supported:
             entry["party"] = tally._field(xml, "PARTYLEDGERNAME")
         if payment:
@@ -204,6 +237,125 @@ def _postings(raw, monthly, book):
             if case and len(case["books"]) == 1:
                 entry["bank"] = case["bank"]
         yield key, entry, (_conflicts(xml) - {key} if not supported else set())
+
+
+def _payment_problem(payment, purchase):
+    if not payment["supported"] or payment["party"] != purchase["party"]:
+        return "Verify the payment allocation, party ledger and bank account."
+    if payment["bank_status"] not in bank.CLOSED or not payment["bank"]:
+        return (
+            "A payment has unresolved or shared bank evidence. Inspect the bank case."
+        )
+    if payment["date"] < purchase["date"] or any(
+        b["date"] < purchase["date"] for b in payment["bank"]
+    ):
+        return "Payment evidence predates the invoice. Check advances and dates."
+    return None
+
+
+def _purchase_problem(group):
+    if not group or len(group["register"]) != 1 or len(group["purchases"]) != 1:
+        return "Each bill needs exactly one register row and one purchase voucher."
+    purchase, invoice = group["purchases"][0], group["register"][0]
+    if (
+        not purchase["supported"]
+        or purchase["date"] != invoice["date"]
+        or purchase["amount"] != invoice["gross"]
+    ):
+        return "Check each purchase date, supplier allocation and register gross."
+    return None
+
+
+def _resolve_batches(pending, groups, conflicts, unlinked):
+    """Resolve references once, then propagate blocked bills through connected payments.
+
+    Keep each statement record on its parent payment. The invoice links contain
+    only the declared portion and its position on that payment's party line.
+    """
+    by_bill = defaultdict(list)
+    keys = {}
+    reasons = {}
+    for record in pending:
+        row = record["row"]
+        keys[row] = [(a["gstin"], a["invoice"]) for a in record["allocations"]]
+        for key in keys[row]:
+            by_bill[key].append(row)
+        # Check the bank rows once per payment, even for hundreds of bills.
+        if record["bank_status"] not in bank.CLOSED or not record["bank"]:
+            reasons[row] = (
+                "Check the bank case. A single resolved payment voucher is required."
+            )
+            continue
+        debits = [tally._paise(b["amount"]) for b in record["bank"]]
+        if any(d is None or d >= 0 for d in debits) or -sum(debits) != tally._paise(
+            record["amount"]
+        ):
+            reasons[row] = "The linked statement debits do not reproduce the payment."
+            continue
+        earliest = min([record["date"], *(b["date"] for b in record["bank"])])
+        for key in keys[row]:
+            group = groups.get(key)
+            problem = _purchase_problem(group)
+            if problem:
+                reasons[row] = problem
+                break
+            purchase = group["purchases"][0]
+            if purchase["party"] != record["party"] or earliest < purchase["date"]:
+                reasons[row] = (
+                    "Check the supplier ledger and dates against every purchase."
+                )
+                break
+    # An unresolved separate payment must not leave its peers looking complete.
+    blocked = set(conflicts)
+    for key in by_bill:
+        group = groups.get(key)
+        if not _purchase_problem(group) and any(
+            _payment_problem(p, group["purchases"][0]) for p in group["payments"]
+        ):
+            blocked.add(key)
+    for row in reasons:
+        blocked.update(keys[row])
+    queue = list(blocked)
+    while queue:
+        key = queue.pop()
+        for row in by_bill.get(key, ()):
+            if row in reasons:
+                continue
+            reasons[row] = (
+                "Another unresolved allocation affects a bill in this payment."
+            )
+            for peer in keys[row]:
+                if peer not in blocked:
+                    blocked.add(peer)
+                    queue.append(peer)
+
+    accepted = []
+    for record in pending:
+        row = record["row"]
+        if row in reasons:
+            record.update(supported=False, problem=reasons[row])
+            unlinked.append(record)
+            for key in keys[row]:
+                conflicts[key].append(row)
+            continue
+        accepted.append(record)
+        for key, part in zip(keys[row], record["allocations"], strict=True):
+            groups[key]["payments"].append(
+                {
+                    "row": row,
+                    "kind": "Payment",
+                    "voucher": record["voucher"],
+                    "date": record["date"],
+                    "amount": part["amount"],
+                    "allocation": part["position"],
+                    "case": record["case"],
+                    "bank_status": record["bank_status"],
+                    "party": record["party"],
+                    "supported": True,
+                    "bank": [],
+                }
+            )
+    return accepted
 
 
 def _assess(item):
@@ -245,13 +397,13 @@ def _assess(item):
         issues.append(
             "Check the purchase voucher and its single supplier bill allocation."
         )
-    if not payments:
+    if not payments and not item["conflicting_rows"]:
         issues.append(
             "No payment with this supplier and bill reference in the selected Day Book."
         )
     if item["conflicting_rows"]:
         issues.append(
-            "A conflicting or shared bill allocation also references this invoice. Inspect the Day Book before allocating any amount."
+            "A payment with unresolved bill details references this invoice. Inspect the Day Book before allocating any amount."
         )
         return
     if len(register) != 1 or len(purchases) != 1 or not purchases[0]["supported"]:
@@ -264,23 +416,14 @@ def _assess(item):
         return
     if not payments:
         return
-    if any(not p["supported"] or p["party"] != purchase["party"] for p in payments):
-        issues.append("Verify the payment allocation, party ledger and bank account.")
-        return
-    if any(p["bank_status"] not in bank.CLOSED or not p["bank"] for p in payments):
-        issues.append(
-            "A payment has unresolved or shared bank evidence. Inspect the bank case."
-        )
-        return
-    if any(
-        p["date"] < invoice["date"]
-        or any(b["date"] < invoice["date"] for b in p["bank"])
-        for p in payments
-    ):
-        issues.append(
-            "Payment evidence predates the invoice. Check advances and dates."
-        )
-        return
+    for payment in payments:
+        if "allocation" in payment:
+            # The complete batch was validated before invoice links were created.
+            continue
+        problem = _payment_problem(payment, purchase)
+        if problem:
+            issues.append(problem)
+            return
     amount = sum(tally._paise(p["amount"]) for p in payments)
     gap = tally._paise(invoice["gross"]) - amount
     item.update(linked_amount=money(amount), gross_less_linked=money(gap))
@@ -305,21 +448,25 @@ def trace(register, portal, daybook, monthly):
         for key, record in _register(raw, month, label):
             groups[key][name].append(record)
     book = tally.analyse(daybook, month)
-    unlinked = []
+    unlinked, pending = [], []
     conflicts = defaultdict(list)
     for key, record, uncertain in _postings(daybook, monthly, book):
         for hint in uncertain:
             conflicts[hint].append(record["row"])
-        if not key:
+        if record.get("allocations"):
+            pending.append(record)
+        elif not key:
             unlinked.append(record)
         else:
             groups[key][
                 "purchases" if record["kind"] == "Purchase" else "payments"
             ].append(record)
+    batches = _resolve_batches(pending, groups, conflicts, unlinked)
     items = []
     for (gstin, invoice), group in sorted(groups.items()):
         item = {"gstin": gstin, "invoice": invoice, **group}
-        item["conflicting_rows"] = conflicts.get((gstin, invoice), [])
+        item["conflicting_rows"] = sorted(conflicts.get((gstin, invoice), []))
+        item["payments"].sort(key=lambda payment: payment["row"])
         _assess(item)
         item["status"] = "review" if item["issues"] else "consistent"
         items.append(item)
@@ -329,6 +476,8 @@ def trace(register, portal, daybook, monthly):
         "ledger": monthly["ledger"],
         "items": items,
         "counts": dict(Counter(i["status"] for i in items)),
-        "unlinked": unlinked,
+        "unlinked": sorted(unlinked, key=lambda r: r["row"]),
+        "shared_payments": batches,
+        "shared_total": money(sum(tally._paise(b["amount"]) for b in batches)),
         "bank_exceptions": monthly["exceptions"],
     }

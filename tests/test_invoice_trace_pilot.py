@@ -14,12 +14,12 @@ SOURCES = "/api/invoice-trace/sources"
 TRACE = "/api/invoice-trace/compare"
 
 
-def gst_run(c, period="2026-11", register=REGISTER):
+def gst_run(c, period="2026-11", register=REGISTER, portal=PORTAL):
     data = {"client_id": "c1", "period": period}
     sources = {}
     for key, category, raw in [
         ("purchase_document_id", "PURCHASE_REGISTER", register),
-        ("gstr2b_document_id", "GSTR_2B", PORTAL),
+        ("gstr2b_document_id", "GSTR_2B", portal),
     ]:
         response = c.post(
             "/api/documents/upload",

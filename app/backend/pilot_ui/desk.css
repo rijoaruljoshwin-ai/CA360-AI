@@ -94,3 +94,8 @@ p{white-space:pre-wrap;overflow-wrap:anywhere}
 #bank-mapping .row{gap:0 14px}
 #bank-mapping .map-confirm{display:flex;align-items:center;gap:12px}
 #bank-mapping .map-confirm input{width:20px;height:20px;flex:none;margin:0;accent-color:#006b60}
+
+.trace-payments{padding:16px;border:1px solid #badbd3;background:#f0f9f6;border-radius:10px;scroll-margin-top:96px}
+.trace-payments h4{margin:0;color:#075d54}
+.trace-payments .bank-proof{background:white;border-radius:8px}
+.trace-payments .bank-proof p{margin:6px 0}

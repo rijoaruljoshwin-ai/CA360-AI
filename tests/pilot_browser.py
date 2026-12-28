@@ -599,7 +599,13 @@ def exercise_statement_mapping(staff, reviewer):
     expect(panel).to_contain_text("Statement column mapping")
 
 
-def exercise_trace(staff, reviewer, other):
+def exercise_trace(staff, reviewer, other, *, grouped=False):
+    book, statement, register, portal = (
+        ("synthetic_group_payment.xml", "synthetic_group_statement.csv",
+         "synthetic_group_register.csv", "synthetic_group_2b.csv") if grouped else
+        ("synthetic_bill_trace_nov2026.xml", "synthetic_bill_trace_nov2026.csv",
+         "purchase_register_nov2026.csv", "gstr2b_export_nov2026.csv")
+    )
     def refresh(page):
         page.locator("#refresh").click()
         expect(page.locator("#refresh")).to_be_enabled()
@@ -607,14 +613,14 @@ def exercise_trace(staff, reviewer, other):
     refresh(staff)
     staff.locator("#daybook > summary").click()
     staff.locator("#tally-month").fill("2026-11")
-    staff.locator("#tally-file").set_input_files(SAMPLES / "synthetic_bill_trace_nov2026.xml")
+    staff.locator("#tally-file").set_input_files(SAMPLES / book)
     staff.get_by_role("button", name="Preview vouchers").click()
     staff.locator("#tally-save").click()
     expect(staff.locator("#status")).to_contain_text("Submitted Day Book")
     staff.locator("#bank-panel > summary").click()
     option = staff.locator("#bank-book option").filter(has_text="2026-11").filter(has_text="PENDING REVIEW")
     staff.locator("#bank-book").select_option(option.get_attribute("value"))
-    staff.locator("#bank-file").set_input_files(SAMPLES / "synthetic_bill_trace_nov2026.csv")
+    staff.locator("#bank-file").set_input_files(SAMPLES / statement)
     staff.get_by_role("button", name="Preview bank reconciliation").click()
     staff.get_by_role("button", name="Submit bank reconciliation").click()
     expect(staff.locator("#status")).to_contain_text("Bank reconciliation submitted")
@@ -633,23 +639,44 @@ def exercise_trace(staff, reviewer, other):
     if not staff.locator("#import").evaluate("el => el.open"):
         staff.locator("#import > summary").click()
     staff.locator("[name=period]").fill("2026-11")
-    staff.locator("[name=books]").set_input_files(SAMPLES / "purchase_register_nov2026.csv")
-    staff.locator("[name=tax]").set_input_files(SAMPLES / "gstr2b_export_nov2026.csv")
+    staff.locator("[name=books]").set_input_files(SAMPLES / register)
+    staff.locator("[name=tax]").set_input_files(SAMPLES / portal)
     staff.get_by_role("button", name="Run reconciliation", exact=True).click()
-    expect(staff.locator("#status")).to_contain_text("Exceptions found 2")
+    count = 1 if grouped else 2
+    expect(staff.locator("#status")).to_contain_text(f"Exceptions found {count}")
+    gid = staff.locator("#status").inner_text().split()[1]
     for page in [reviewer, staff]:
         page.locator("#trace-panel > summary").click()
         page.locator("#trace-load").click()
         page.locator("#trace-bank").select_option(rid)
-        page.locator("#trace-gst").select_option(index=1)
+        page.locator("#trace-gst").select_option(gid)
         page.get_by_role("button", name="Trace selected invoices").click()
         results = page.locator("#trace-results")
-        expect(results).to_contain_text("2 to review")
-        results.locator("select").select_option("review")
-        expect(results.locator(".bank-case")).to_have_count(2)
+        expect(results).to_contain_text(f"{count} to review")
+        results.locator("[name=trace_status]").select_option("review")
+        expect(results.locator(".bank-case")).to_have_count(count)
         case = results.locator(".bank-case").filter(has_text="INV-002")
         case.locator("summary").click()
-        expect(case).to_contain_text("Statement row 4")
+        if grouped:
+            expect(case).to_contain_text("Invoice share ₹9,000.00")
+            inspect = case.get_by_role("button", name="Inspect payment PAY-77")
+            inspect.click()
+            proof = results.locator(".trace-payments")
+            expect(proof).to_contain_text("Bill 1 · INV-001")
+            expect(proof).to_contain_text("Bill 2 · INV-002")
+            expect(proof).to_contain_text("Statement row 2 · BANK-77")
+            expect(proof).to_contain_text("₹20,800.00 across linked payments")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            proof.get_by_role("button", name="Return to invoice").click()
+            expect(inspect).to_be_focused()
+            with page.expect_download() as download:
+                proof.get_by_role("button", name="Download allocation worksheet").click()
+            with download.value.path().open(encoding="utf-8-sig", newline="") as worksheet:
+                rows = list(csv.DictReader(worksheet))
+            assert [r["linked_inr"] for r in rows if r["linked_inr"]] == ["11800.00", "9000.00"]
+            expect(page.locator("#refresh")).to_be_enabled()
+        else:
+            expect(case).to_contain_text("Statement row 4")
         expect(case).to_contain_text("Taxable ₹500.00 · Tax ₹90.00")
         expect(case).to_contain_text("Gross less linked debits ₹440.00")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -795,6 +822,7 @@ def main():
                 exercise_statement_mapping(staff, reviewer)
                 exercise_financial(staff, reviewer)
                 exercise_trace(staff, reviewer, other)
+                exercise_trace(staff, reviewer, other, grouped=True)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
                 expect(
@@ -868,7 +896,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "Passed: invoice trace, mapped statement review, cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
+                    "Passed: bill allocations and worksheet, invoice trace, mapped statement review, cross-month cheque review, bank balances, bank reconciliation, independent approval and CSV export, financial register evidence, Day Book preview and independent review, reconciliation, original download, independent review, firm separation, mobile width, revocation and logout."
                 )
         finally:
             server.should_exit = True
