@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from app.database import db
+from app.ai import finding_review
 from app.rag.retrieval import retrieve_provisions
 
 try:
@@ -372,12 +373,14 @@ def detect_and_execute_jarvis_action(
     ql = (question or "").strip().lower()
     if not ql:
         return None
-    inv_match = re.search(r"(inv[-_]?\d+)", ql)
-    inv_token = inv_match.group(1).upper().replace("_", "-") if inv_match else None
-    matched_ev = next(
-        (ev for ev in evidence if inv_token and (ev.get("invoice_id") or "").upper() == inv_token),
-        None,
-    )
+    tokens = {m.group().upper() for m in finding_review.TOKEN.finditer(question)}
+    inv_token = next(iter(tokens)) if len(tokens) == 1 else None
+    scope = finding_review.invoice_scope(question, evidence)
+    matched_ev = scope[0] if inv_token and scope else None
+    if inv_token and not matched_ev and any(
+        (e.get("invoice_id") or "").upper() == inv_token for e in evidence
+    ):
+        return None  # Multiple suppliers have this reference.
 
     # Action 1: Create idempotent follow-up task
     wants_task = any(
@@ -396,7 +399,7 @@ def detect_and_execute_jarvis_action(
             "title": f"Follow up: {inv_token} — {status_label}",
             "description": (
                 f"Created via CA360 Jarvis for {client_name} ({period}). "
-                + (f"Evidence: Books INR {matched_ev['books_value']} vs GSTR-2B INR {matched_ev['gstr2b_value'] or 'Missing'}." if matched_ev else "Supplier verification requested.")
+                + (f"Evidence: Books INR {matched_ev['books_value']} vs GSTR-2B INR {matched_ev['gstr2b_value'] if matched_ev['gstr2b_value'] is not None else 'Missing'}." if matched_ev else "Supplier verification requested.")
             ),
             "assignee": (client.get("staff") if client else None) or "Priya Raghavan",
             "due_date": due_date,
@@ -432,7 +435,7 @@ def detect_and_execute_jarvis_action(
         phrase in ql
         for phrase in ("queue review", "queue a review", "submit for review", "ca review draft", "draft review", "send to review", "add to review")
     )
-    if wants_review and inv_token:
+    if wants_review and inv_token and matched_ev:
         client = db.get_client(client_id)
         finding_id = matched_ev["finding_id"] if matched_ev else None
         status_label = matched_ev["status"] if matched_ev else "VERIFICATION_REQUIRED"
@@ -443,7 +446,7 @@ def detect_and_execute_jarvis_action(
                 "period": period,
                 "category": status_label,
                 "evidence": (
-                    f"{inv_token}: Books INR {matched_ev['books_value']} vs GSTR-2B INR {matched_ev['gstr2b_value'] or 'Missing'}"
+                    f"{inv_token}: Books INR {matched_ev['books_value']} vs GSTR-2B INR {matched_ev['gstr2b_value'] if matched_ev['gstr2b_value'] is not None else 'Missing'}"
                     if matched_ev
                     else f"{inv_token} flagged for review"
                 ),
@@ -574,29 +577,11 @@ def compose_grounded_reply(
                 citations,
             )
 
-    # 2. Specific live client invoice lookup (e.g. INV-002 / 500 discrepancy)
-    inv_match = re.search(r"(inv[-_]?\d+)", ql)
-    if (inv_match or "500" in ql) and evidence:
-        token = inv_match.group(1).upper() if inv_match else ""
-        matched_ev = [
-            ev
-            for ev in evidence
-            if (token and (ev.get("invoice_id") or "").upper() == token)
-            or ("500" in ql and str(ev.get("difference") or "").startswith("500"))
-        ]
-        if matched_ev:
-            ev = matched_ev[0]
-            g2b_disp = f"INR {ev['gstr2b_value']}" if ev.get("gstr2b_value") is not None else "Missing in GSTR-2B"
-            diff_line = f"- **Taxable Gap**: INR {ev['difference']}\n" if ev.get("difference") is not None else ""
-            answer = (
-                f"**Discrepancy Analysis — {ev['invoice_id']} (`{ev['status']}`)**\n\n"
-                f"- **Purchase Register Value**: INR {ev['books_value']}\n"
-                f"- **GSTR-2B Value**: {g2b_disp}\n"
-                f"{diff_line}"
-                f"- **Recommended CA Action**: Request original tax invoice / credit-note verification from the supplier before ITC claim.\n\n"
-                "_Note: Value differences require human CA review and do not automatically confirm tax loss._"
-            )
-            return answer, citations
+    scope = finding_review.invoice_scope(q, evidence)
+    if scope is not None:
+        if not scope:
+            return "No unique current finding for that reference. Check the supplier and period.", []
+        return finding_review.render(scope), []
 
     # 2. Tax / Regulatory statutory question -> effective-date-filtered RAG with safe abstention
     if _should_check_regulations(ql):

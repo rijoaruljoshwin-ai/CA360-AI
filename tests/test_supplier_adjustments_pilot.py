@@ -53,6 +53,12 @@ def test_opening_and_adjustments_export(adjusted):
     rows = worksheet(staff.get(CSV, params=query))
     assert [r["opening_gap_inr"] for r in rows if r["record"] == "opening_check"] == ["0.00", "0.00"]
     assert [r["event_amount_inr"] for r in rows if r["record"] == "bank_return"] == ["300.00", "700.00"]
+    check, = [r for r in rows if r["record"] == "return_control"]
+    assert check["review_net_outflow_inr"] == "0.00" and not check["supplier_debit_inr"]
+    events = [r for r in rows if r["record"] == "return_statement"]
+    assert [r["review_statement_signed_inr"] for r in events] == ["-1000.00", "300.00", "700.00"]
+    assert all(r["voucher_period"] == "2026-11" and not r["bank_signed_inr"] for r in events)
+    assert events[-1]["period"] == "2026-12" and events[-1]["statement_row"] == "4"
     summary, = [r for r in rows if r["record"] == "scenario"]
     assert summary["scenario_uncovered_inr"] == "880.00"
     assert summary["scenario_gross_inr"] == "11800.00" and summary["source_gross_inr"] == ""

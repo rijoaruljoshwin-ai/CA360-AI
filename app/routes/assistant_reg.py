@@ -16,7 +16,6 @@ from app.ai.call_automation import build_bilingual_call_script, get_telephony_st
 from app.ai.contacts_service import extract_call_intent_and_target
 from app.routes.contacts_whatsapp import prepare_call_from_contacts
 from app.ai.knowledge import (
-    build_gemini_prompt,
     build_workspace_context,
     compose_grounded_reply,
     detect_and_execute_jarvis_action,
@@ -32,7 +31,7 @@ from app.ai.llm import (
     test_gemini_key,
 )
 from app.ai.orchestrator import answer_ca_question, run_orchestrator_workflow
-from app.ai.prompts import ASK_CA360_SYSTEM_PROMPT
+from app.ai import finding_review
 from app.database import db
 from app.rag.ingestion import ingest_regulatory_update, list_regulatory_updates
 from app.rag.retrieval import retrieve_provisions
@@ -200,6 +199,57 @@ def _collect_client_evidence(client_id: str, period: str) -> List[Dict[str, Any]
     return evidence
 
 
+def _abstain(used):
+    return {"answer": "No unique verified answer. Check the selected supplier, invoice and period.",
+            "citations": [], "evidence_ids": [], "review_required": True, "executed_action": None,
+            "mode": "abstained", "ai_service_used": used}
+
+
+def _review_response(field, rows, mode):
+    return {field: finding_review.render(rows, draft=field == "draft"),
+            "evidence_ids": [e["finding_id"] for e in rows], "review_required": True,
+            "citations": [], "executed_action": None, "mode": mode, "ai_service_used": True}
+
+
+def _gemini_selection(evidence, question):
+    # The model can filter by category. Neither its prose nor its arithmetic is trusted.
+    intent = generate_gemini_response(json.dumps({"question": question}),
+        "Classify the GST review request. Return exactly ALL, MISMATCH, MISSING or ABSTAIN. "
+        "Use ABSTAIN for legal advice or unsupported claims.")
+    categories = {"MISMATCH": {"VALUE_MISMATCH"}, "MISSING": {"MISSING_IN_2B", "MISSING_IN_BOOKS"}}
+    intent = (intent or "").strip()
+    if intent == "ABSTAIN":
+        return []
+    if intent == "ALL":
+        return evidence
+    if intent in categories:
+        return [row for row in evidence if row["status"] in categories[intent]]
+    return None
+
+
+def _complete_review(field, body, period, evidence):
+    """All requested findings must survive summarization and draft generation."""
+    if not evidence:
+        return None, "no_findings"
+    endpoint = "/summarize" if field == "summary" else "/followup"
+    result, status = call_ai_gateway(endpoint, {
+        "client_id": body.client_id, "period": period, "evidence": evidence,
+    })
+    if status == "live_ai" and result:
+        rows = finding_review.select(evidence, result.get("evidence_ids"), complete=True)
+        return _review_response(field, rows, "live_ai"), status
+    # An optional second provider can prioritize categories without seeing
+    # identifiers or amounts. Any free text falls back to the original order.
+    priority = generate_gemini_response(
+        json.dumps({"task": field, "categories": [r["status"] for r in evidence]}),
+        "Choose one category to review first. Return its exact category code only.",
+    )
+    if priority and any(row["status"] == priority.strip() for row in evidence):
+        rows = sorted(evidence, key=lambda row: row["status"] != priority.strip())
+        return _review_response(field, rows, "live_gemini"), status
+    return None, status
+
+
 @router.post("/api/assistant/chat")
 def assistant_chat(body: AssistantChatRequest):
     db.ensure_initialized()
@@ -260,59 +310,33 @@ def assistant_chat(body: AssistantChatRequest):
         evidence = []
     else:
         evidence = _collect_client_evidence(body.client_id, target_period)
-    allowed_ids = [e["finding_id"] for e in evidence]
+    scope = finding_review.invoice_scope(body.question, evidence) if not body.attached_document_id else None
     executed_action = detect_and_execute_jarvis_action(body.question, body.client_id, target_period, evidence)
-    ctx = build_workspace_context(
-        body.client_id,
-        target_period,
-        evidence,
-        attached_document_id=body.attached_document_id,
-    )
-
-    gateway_payload = {
-        "client_id": body.client_id,
-        "period": target_period,
-        "question": body.question,
-        "evidence": evidence,
-        "context": ctx,
-        "executed_action": executed_action,
-        "history": body.history[-8:],
-    }
-    ai_resp, status = call_ai_gateway("/chat", gateway_payload) if evidence else (None, "no_findings")
-    if status == "live_ai" and ai_resp and str(ai_resp.get("answer") or "").strip():
-        returned_ids = ai_resp.get("evidence_ids")
-        if not isinstance(returned_ids, list) or any(eid not in allowed_ids for eid in returned_ids) or len(set(returned_ids)) != len(returned_ids):
-            raise HTTPException(502, "Unverified evidence references.")
-        if not returned_ids:
-            return {"answer": "Insufficient verified evidence. Request CA review.",
-                    "citations": [], "evidence_ids": [], "review_required": True, "mode": "abstained", "ai_service_used": True}
-        return {
-            "answer": str(ai_resp["answer"]).strip(),
-            "citations": ai_resp.get("citations") or [],
-            "evidence_ids": returned_ids,
-            "executed_action": executed_action,
-            "review_required": True,
-            "mode": "live_ai",
-            "ai_service_used": True,
-        }
-
-    gemini_prompt = build_gemini_prompt(
-        body.question,
-        ctx,
-        history=body.history,
-        executed_action=executed_action,
-    )
-    gemini_answer = generate_gemini_response(gemini_prompt, ASK_CA360_SYSTEM_PROMPT)
-    if gemini_answer:
-        return {
-            "answer": gemini_answer,
-            "citations": [],
-            "evidence_ids": allowed_ids,
-            "executed_action": executed_action,
-            "review_required": True,
-            "mode": "live_gemini",
-        }
-
+    if scope == [] and not executed_action:
+        return _abstain(False)
+    if scope is not None:
+        evidence = scope
+    allowed_ids = [e["finding_id"] for e in evidence]
+    # Keep workspace notes, prior conversation and firm-wide context off the review gateway.
+    status = "local_action" if executed_action else "no_findings"
+    if evidence and not executed_action:
+        payload = {"client_id": body.client_id, "period": target_period,
+                   "question": body.question, "evidence": evidence}
+        response, status = call_ai_gateway("/chat", payload)
+        if status == "live_ai" and response:
+            rows = finding_review.select(evidence, response.get("evidence_ids"), complete=False)
+            if not rows or (scope is not None and len(rows) != len(scope)):
+                return _abstain(True)
+            return _review_response("answer", rows, "live_ai")
+        if scope is not None or any(word in body.question.lower() for word in
+                                    ("invoice", "mismatch", "discrepancy", "exception", "reconcil")):
+            selected = _gemini_selection(evidence, body.question)
+            if selected is not None:
+                if not selected or (scope is not None and len(selected) != len(scope)):
+                    return _abstain(True)
+                return _review_response("answer", selected, "live_gemini")
+    ctx = build_workspace_context(body.client_id, target_period, evidence,
+                                  attached_document_id=body.attached_document_id)
     # Rich deterministic workspace & project RAG answer (never pretends to be live AI)
     if executed_action:
         answer = (
@@ -539,32 +563,9 @@ def assistant_summarize(body: AssistantSummarizeRequest):
         raise HTTPException(status_code=404, detail="Client not found")
     target_period = body.period or client["financial_period"]
     evidence = _collect_client_evidence(body.client_id, target_period)
-    ai_resp, status = call_ai_gateway(
-        "/summarize",
-        {"client_id": body.client_id, "period": target_period, "evidence": evidence},
-    )
-    if status == "live_ai" and ai_resp and str(ai_resp.get("summary") or ai_resp.get("answer") or "").strip():
-        refs = ai_resp.get("evidence_ids")
-        expected = [e["finding_id"] for e in evidence]
-        if not expected or not isinstance(refs, list) or len(refs) != len(expected) or any(ref not in refs for ref in expected):
-            raise HTTPException(502, "Incomplete or invalid evidence references.")
-        return {
-            "summary": str(ai_resp.get("summary") or ai_resp.get("answer")).strip(),
-            "evidence_ids": [e["finding_id"] for e in evidence],
-            "review_required": True,
-            "mode": "live_ai",
-            "ai_service_used": True,
-        }
-    gemini_summ = generate_gemini_response(
-        f"{ASK_CA360_SYSTEM_PROMPT}\n\nSummarize client {client['name']} ({target_period}, readiness {client['readiness_score']}%) using ONLY this evidence JSON: {json.dumps(evidence)}"
-    )
-    if gemini_summ:
-        return {
-            "summary": gemini_summ,
-            "evidence_ids": [e["finding_id"] for e in evidence],
-            "review_required": True,
-            "mode": "live_gemini",
-        }
+    result, status = _complete_review("summary", body, target_period, evidence)
+    if result:
+        return result
     return {
         "summary": (
             f"{client['name']} ({target_period}): Readiness {client['readiness_score']}%, "
@@ -588,43 +589,16 @@ def assistant_followup(body: AssistantFollowupRequest):
     evidence = _collect_client_evidence(body.client_id, target_period)
     if body.finding_ids:
         requested = set(body.finding_ids)
-        if not requested.issubset({e["finding_id"] for e in evidence}):
+        if len(requested) != len(body.finding_ids) or not requested.issubset({e["finding_id"] for e in evidence}):
             raise HTTPException(422, "Unknown or stale finding selection.")
         evidence = [e for e in evidence if e["finding_id"] in requested]
     if not evidence:
         raise HTTPException(409, "No current findings to follow up.")
-    ai_resp, status = call_ai_gateway(
-        "/followup",
-        {"client_id": body.client_id, "period": target_period, "evidence": evidence},
-    )
-    if status == "live_ai" and ai_resp and str(ai_resp.get("draft") or ai_resp.get("answer") or "").strip():
-        refs = ai_resp.get("evidence_ids")
-        expected = [e["finding_id"] for e in evidence]
-        if not expected or not isinstance(refs, list) or len(refs) != len(expected) or any(ref not in refs for ref in expected):
-            raise HTTPException(502, "Incomplete or invalid evidence references.")
-        return {
-            "draft": str(ai_resp.get("draft") or ai_resp.get("answer")).strip(),
-            "evidence_ids": [e["finding_id"] for e in evidence],
-            "review_required": True,
-            "mode": "live_ai",
-            "ai_service_used": True,
-        }
-    gemini_draft = generate_gemini_response(
-        f"{ASK_CA360_SYSTEM_PROMPT}\n\nDraft a polite CA follow-up message for {client['name']} ({target_period}) requesting clarification strictly on: {json.dumps(evidence)}. Mark clearly as draft pending CA review."
-    )
-    if gemini_draft:
-        return {
-            "draft": gemini_draft,
-            "evidence_ids": [e["finding_id"] for e in evidence],
-            "review_required": True,
-            "mode": "live_gemini",
-        }
-    items_desc = ", ".join(e["invoice_id"] or e["finding_id"] for e in evidence[:5]) or "pending checklist documents"
+    result, status = _complete_review("draft", body, target_period, evidence)
+    if result:
+        return result
     return {
-        "draft": (
-            f"Dear {client['name']} Team, please share supporting invoice/GSTR-1 details for {target_period} "
-            f"regarding: {items_desc}. [Draft pending CA review — not sent automatically.]"
-        ),
+        "draft": finding_review.render(evidence, draft=True),
         "evidence_ids": [e["finding_id"] for e in evidence],
         "review_required": True,
         "mode": "deterministic_fallback",

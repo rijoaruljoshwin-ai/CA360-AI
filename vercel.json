@@ -1,5 +1,5 @@
 {
-  "ignoreCommand": "subject=$(git log -1 --format=%s) || exit 0; test \"$subject\" = 'Keep invoice evidence visible after scrolling [local-preview-d4c2c53]'",
+  "ignoreCommand": "subject=$(git log -1 --format=%s) || exit 0; test \"$subject\" = 'Reconcile returned supplier payments and ground GST responses [local-review-dc04341]'",
   "functions": {
     "api/index.py": {"includeFiles": "{app,ai-service,sample_data}/**/*", "maxDuration": 60}
   },

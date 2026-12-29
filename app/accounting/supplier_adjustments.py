@@ -69,24 +69,8 @@ def reduction(xml, row, ledger):
     return None
 
 
-def _returns(window, standalone):
-    result = {}
-    for group in window.get("reversal_groups", []):
-        if group["status"] not in {"partial", "offset"}:
-            continue
-        original, = [r for r in group["rows"] if not r.get("reversal_of")]
-        credits = [r for r in group["rows"] if r.get("reversal_of")]
-        if (original["source_status"] != "matched" or _units(original["amount"]) >= 0
-                or any((r["period"], r["row"]) not in standalone or r["refs"] or r["period"] <= original["period"]
-                       for r in credits)):
-            continue
-        result[original["period"], original["row"]] = (original, credits)
-    return result
-
-
-def worksheet(groups, pending, conflicts, adjustments, candidates, positions, window, unassigned, standalone):
+def worksheet(groups, pending, conflicts, adjustments, candidates, positions, unassigned, returns):
     """Replay on separate links. Never upgrade a withheld allocation in the original report."""
-    returns = _returns(window, standalone)
     if not adjustments and not returns:
         return []
     notes = defaultdict(list)
@@ -119,16 +103,8 @@ def worksheet(groups, pending, conflicts, adjustments, candidates, positions, wi
     for payment in pending:
         p = dict(payment)
         replay.append(p)
-        if (not p.get("return_check") or len(p["bank"]) != 1 or len(p["allocations"]) != 1
-                or p.get("withholding") or p.get("reference_check")):
-            continue
-        month, _ = positions[p["row"]]
-        entry = p["bank"][0]
-        pair = returns.get((month, entry["row"]))
-        if not pair:
-            continue
-        original, credits = pair
-        if original["id"] != entry["id"] or original["amount"] != entry["amount"]:
+        credits = returns.get(p["row"])
+        if not credits:
             continue
         del p["return_check"]
         returned[p["row"]] = credits

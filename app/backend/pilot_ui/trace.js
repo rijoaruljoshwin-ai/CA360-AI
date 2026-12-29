@@ -346,6 +346,23 @@ const traceDesk = (() => {
       };
       rollResults.append(panel);
     };
+    if (data.return_controls.length) {
+      showList("Returned payment checks",data.return_controls,check=>{
+        const block = node("section",null,"bank-case");
+        block.append(node("h4",check.voucher + " · " + check.period + " · Day Book row " + check.row),
+          node("p",check.reason,"financial-warning"));
+        if (check.status !== "cash_only") return block;
+        block.append(node("p","Supplier debit " + financialAmount(check.supplier_debit) +
+          " = bank debit " + financialAmount(check.bank_debit) + " + recorded TDS " + financialAmount(check.tds_credit)),
+          node("p","Returned " + financialAmount(check.returned) + " · Net cash outflow " +
+            financialAmount(check.net_outflow) + " · Excluded from accepted totals"));
+        for (const e of check.events) {
+          block.append(node("p",e.date + " · Statement row " + e.row + " · " + e.id +
+            (e.reversal_of ? " against " + e.reversal_of : "") + " · " + financialAmount(e.amount),"meta"));
+        }
+        return block;
+      });
+    }
     if (data.adjustment_scenarios.length) {
       rollResults.append(node("p","Adjustment scenarios are for review only. They do not change the totals above or post entries.","financial-warning"));
       showList("Adjustment scenarios",data.adjustment_scenarios,bill=>{

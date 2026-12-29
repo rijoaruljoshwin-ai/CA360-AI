@@ -27,7 +27,7 @@ def answer_ca_question(
         db.add_audit_log(
             cid,
             "CA Q&A Agent",
-            f"Abstained on query: '{question[:60]}'",
+            "Abstained on regulatory query",
             "SAFE_ABSTENTION -> CA_REVIEW",
             retrieval["reason"],
         )
@@ -63,6 +63,9 @@ def answer_ca_question(
         f"Caveat: {top['caveat']}"
     )
     llm_out = generate_grounded_summary(prompt, fallback_answer)
+    # Retrieval authenticates the passage, not a model's paraphrase of a rule.
+    if llm_out["text"].strip() != fallback_answer.strip():
+        llm_out = {"text": fallback_answer, "model": "deterministic-grounded-fallback"}
 
     citations = [
         {

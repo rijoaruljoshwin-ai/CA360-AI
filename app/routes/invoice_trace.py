@@ -519,7 +519,9 @@ def _rollforward_csv(data, digest):
               "age_61_plus_inr", "month_bank_debit_inr", "month_tds_credit_inr", "month_supplier_debit_inr",
               "prior_closing_inr", "opening_inr", "opening_gap_inr", "original_transaction",
               "scenario_gross_inr", "note_reductions_inr", "scenario_shares_inr", "returned_inr", "scenario_uncovered_inr",
-              "scenario_excess_inr", "event_amount_inr", "event_date")
+              "scenario_excess_inr", "event_amount_inr", "event_date", "review_supplier_inr",
+              "review_bank_inr", "review_tds_inr", "review_returned_inr", "review_net_outflow_inr",
+              "review_statement_signed_inr", "voucher_period")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(dict(record="comparison", sha256=digest, status="REVIEW_ONLY",
@@ -541,6 +543,18 @@ def _rollforward_csv(data, digest):
         for kind in ("statement", "daybook"):
             writer.writerow(dict(record="prior_source", period=opening["prior_period"], source=kind,
                                  source_id=bank._cell(opening["review_id"]), sha256=opening[kind + "_sha256"]))
+    for check in data["return_controls"]:
+        parent = dict(voucher=bank._cell(check["voucher"]), daybook_row=check["row"],
+                      voucher_period=check["period"], status=check["status"])
+        writer.writerow(dict(record="return_control", **parent, period=check["period"], source="daybook",
+                             reason=check["reason"], review_supplier_inr=check.get("supplier_debit"),
+                             review_bank_inr=check.get("bank_debit"), review_tds_inr=check.get("tds_credit"),
+                             review_returned_inr=check.get("returned"), review_net_outflow_inr=check.get("net_outflow")))
+        for event in check["events"]:
+            writer.writerow(dict(record="return_statement", **parent, period=event["period"],
+                                 source="statement", statement_row=event["row"], event_date=event["date"],
+                                 transaction=bank._cell(event["id"]), review_statement_signed_inr=event["amount"],
+                                 original_transaction=bank._cell(event["reversal_of"]) if "reversal_of" in event else ""))
     for item in data["adjustment_scenarios"]:
         ref = dict(gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]), status=item["status"])
         writer.writerow(dict(record="scenario", **ref, scenario_gross_inr=item["gross"],

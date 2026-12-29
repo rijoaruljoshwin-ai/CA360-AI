@@ -6,9 +6,10 @@ No opening liability, tax entitlement, credit note or advance is inferred.
 from collections import Counter, defaultdict
 
 from app.accounting import bank, bank_periods, invoice_trace as trace, supplier_adjustments, supplier_controls, tally
+from app.accounting import return_controls
 from app.accounting.financial_intelligence import money
 
-VERSION = 3
+VERSION = 4
 MAX_LINKS = 24000
 
 
@@ -24,6 +25,7 @@ def compare(sources, window, *, prior=None):
     if [s[3]["review_id"] for s in sources] != [m["review_id"] for m in window["months"]]:
         raise trace.TraceError("Use every month in the selected range, in order.")
 
+    return_controls.verify_range(sources, window)
     opening = supplier_adjustments.opening(window, prior)
     candidates = {}
     standalone = set()
@@ -147,9 +149,10 @@ def compare(sources, window, *, prior=None):
     # reporting a complete range-wide balance. Individual allocated amounts
     # still describe corroborated selected evidence.
 
+    cash_reviews, replay = return_controls.analyse(pending, positions, window, standalone)
     scenarios = supplier_adjustments.worksheet(
-        groups, pending, conflicts, adjustments, candidates, positions, window,
-        bool(global_checks or unassigned_payments), standalone,
+        groups, pending, conflicts, adjustments, candidates, positions,
+        bool(global_checks or unassigned_payments), replay,
     )
     accepted = trace._resolve_batches(pending, groups, conflicts, unlinked)
     items = []
@@ -192,6 +195,7 @@ def compare(sources, window, *, prior=None):
         "version": VERSION, "scope": "selected_evidence_only",
         "from": window["months"][0]["period"], "through": window["months"][-1]["period"],
         "ledger": window["ledger"], "items": items,
+        "return_controls": cash_reviews,
         "opening_check": opening, "adjustment_scenarios": scenarios,
         "counts": dict(Counter(item["status"] for item in items)),
         "controls": supplier_controls.analyse(items, accepted, [m["period"] for m in window["months"]]),

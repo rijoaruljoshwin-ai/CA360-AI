@@ -65,6 +65,9 @@ def exercise(adjusted):
                         if adjusted:
                             expect(result).to_contain_text("Opening check · agrees")
                             expect(result).to_contain_text("Bank gap ₹0.00")
+                            result.get_by_text("Returned payment checks (1)",exact=True).click()
+                            expect(result).to_contain_text("Net cash outflow ₹0.00")
+                            expect(result).to_contain_text("RET-0 against PART-BANK")
                             result.get_by_text("Adjustment scenarios (1)",exact=True).click()
                             panel = result.locator(".bank-case").filter(has_text="INV-001")
                             panel.locator("summary").focus()
