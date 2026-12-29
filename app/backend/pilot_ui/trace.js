@@ -80,6 +80,14 @@ const traceDesk = (() => {
     const section = node("div", null, "bank-proof");
     section.append(node("p", v.kind + " " + v.voucher + " · Day Book row " + v.row + " · " + v.date +
       " · " + financialAmount(v.amount) + (v.supported ? " · " + v.party : " · Check bill allocation")));
+    if (v.withholding) {
+      const t = v.withholding;
+      section.append(
+        node("p","Supplier debit (line " + t.supplier_line + ") " + financialAmount(v.amount) +
+          " = bank credit (line " + t.bank_line + ") " + financialAmount(t.bank_credit) +
+          " + " + t.ledger + " (line " + t.tds_line + ") " + financialAmount(t.tds_credit)),
+        node("p","These are Day Book postings. Verify the bank rows and any deposit separately.","financial-warning"));
+    }
     if (v.return_check) section.append(node("p","Withheld for reversal review. Inspect the return group above.","financial-warning"));
     if (v.reference_check) section.append(node("p","Check repeated references across months above.","financial-warning"));
     if (v.problem) section.append(node("p",v.problem,"financial-warning"));
@@ -97,23 +105,33 @@ const traceDesk = (() => {
   }
   function sharedEvidence(data, held) {
     const byRow = new Map(data.shared_payments.map(v => [v.row,v]));
+    for (const v of data.withholding_payments || []) byRow.set(v.row,v);
     for (const [row,v] of held) byRow.set(row,v);
     if (!byRow.size) return;
     const panel = node("section",null,"trace-payments");
     const detail = node("div");
-    const title = node("h4","Multi-bill payments");
+    const title = node("h4","Payment allocations");
     const choice = field(panel,"Payment voucher","select","trace_payment");
     choice.append(new Option("Choose a voucher",""));
     for (const v of byRow.values()) {
-      const label = v.problem ? "Withheld · Row " + v.row : v.allocations.length + " bills";
+      const label = v.problem ? "Withheld · Row " + v.row : (v.withholding ? "TDS review" : v.allocations.length + " bills");
       choice.append(new Option(v.voucher + " · " + financialAmount(v.amount) + " · " + label,String(v.row)));
     }
     choice.onchange = () => {
       const record = byRow.get(Number(choice.value));
       detail.replaceChildren(...(record ? [voucher(record)] : []));
     };
-    panel.prepend(title,node("p",data.shared_payments.length + " linked · " + financialAmount(data.shared_total) +
-      " across linked payments · " + held.size + " withheld"));
+    panel.prepend(title);
+    if (data.shared_payments.length || held.size) {
+      panel.insertBefore(node("p",data.shared_payments.length + " bank-only · " + financialAmount(data.shared_total) +
+        " across linked payments · " + held.size + " withheld"),choice.parentElement);
+    }
+    if (data.withholding_totals) {
+      const totals = data.withholding_totals;
+      panel.insertBefore(node("p","TDS review · Supplier debit " + financialAmount(totals.supplier_debit) +
+        " · Bank debit on statement " + financialAmount(totals.bank_credit) +
+        " · TDS Payable credit " + financialAmount(totals.tds_credit),"financial-warning"),choice.parentElement);
+    }
     const download = node("button","Download allocation worksheet","secondary");
     download.type = "button";
     download.onclick = () => run(async () => {
@@ -174,7 +192,9 @@ const traceDesk = (() => {
         " · Tax " + financialAmount(item.tax_difference)));
       appendRows(el, item.purchases, voucher);
       appendRows(el, item.payments, payment);
-      el.append(node("p", "Linked debits " + financialAmount(item.linked_amount) +
+      el.append(node("p", item.supplier_allocated != null ? "Supplier allocations " + financialAmount(item.supplier_allocated) +
+        " · Gross less allocations " + financialAmount(item.gross_less_allocated) :
+        "Linked debits " + financialAmount(item.linked_amount) +
         " · Gross less linked debits " + financialAmount(item.gross_less_linked)));
     };
     return el;

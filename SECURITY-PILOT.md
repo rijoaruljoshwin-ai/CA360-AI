@@ -219,9 +219,29 @@ The statement shows a single ₹20,800 debit. Both shares add to ₹20,800. The 
 - If one bill cannot be verified, the entire payment is withheld. Other payments sharing an unresolved bill also require review. This check follows connected references regardless of row order. It never distributes an amount in proportion to outstanding values.
 - **Download allocation worksheet** rechecks access, approvals, original files and the displayed trace fingerprint. The review-only CSV covers multi-bill payments, including withheld cases. It has no posting or approval action. Keep downloaded copies protected. Import identifiers and large money fields as text to preserve exact digits in spreadsheets.
 - Use `daybook_row` to connect the payment, bank and allocation records. Each column has a separate purpose. Sum only `linked_inr` for the accepted shares. `declared_inr` records readable allocations, including those withheld for incomplete evidence. `payment_inr` and `bank_signed_inr` record the separate voucher and statement amounts. Missing allocation rows indicate unusable declarations. Inspect the original XML and the numbered bank case in that situation.
-- Trace version 2 keeps bank rows once per shared voucher. Invoice links point to the Day Book row and bill position. Existing layouts remain available. See the return workflow below for conditional fields.
+- The trace keeps bank rows once per shared voucher. Invoice links point to the Day Book row and bill position. Existing layouts remain available. See the return workflow below for conditional fields.
 
 Run `python -m pytest -q tests/test_bill_allocations.py tests/test_bill_allocations_pilot.py` for payment allocation, export, access and tampering checks. The shuffled evaluation uses 250 suppliers, 500 invoices, 250 payment vouchers and 250 bank debits. Fifty debits are one paise short. In each ordering the expected outcome is 200 linked payments totalling ₹41,60,000 and 50 withheld payments. This tests the documented synthetic layout only.
+
+### Payments with a TDS Payable credit
+
+Trace version 3 adds a synthetic, read-only example for November 2026. Use the [grouped register](sample_data/synthetic_group_register.csv) and [GSTR-2B](sample_data/synthetic_group_2b.csv) with the [TDS Day Book](sample_data/synthetic_tds_payment.xml) and [net bank statement](sample_data/synthetic_tds_statement.csv). Have a second user approve the Day Book and bank comparison. Under **Trace invoices to bank debits**, select that bank review, the matching GST run and the evidence period. Open INV-002 and choose **Inspect payment PAY-77**.
+
+| Evidence | Amount | Interpretation |
+| --- | ---: | --- |
+| Day Book row 3, line 1 | ₹20,800 | Supplier debit allocated as ₹11,800 and ₹9,000 |
+| Day Book row 3, line 2 | ₹20,600 | Bank ledger credit matched to statement debit BANK-77 |
+| Day Book row 3, line 3 | ₹200 | Credit labelled TDS Payable, requiring independent verification |
+| INV-002 | ₹440 | ₹9,440 register gross less ₹9,000 allocated to the bill |
+| INV-002 | ₹90 | ₹1,440 register tax less ₹1,350 in GSTR-2B |
+
+The voucher supplies one withholding credit for both bills. Both invoices stay in review, including INV-001 with a zero allocation gap. The trace leaves per-bill cash amounts blank. It cannot establish the applicable tax rate, deposit, compliance, credit eligibility or outstanding debt. Check supporting records separately.
+
+The accepted layout has one supplier debit, one bank credit and one separate positive credit named exactly `TDS Payable`. Each account must be distinct. The supplier bill references must cover the full debit. The statement debits must reproduce the bank credit exactly. Other names, additional postings and ambiguous references require manual review. The same rejection rules apply to unresolved payments, repeated references and declared reversals in the selected evidence period.
+
+The API keeps these vouchers in `withholding_payments` separately from the ordinary multi-bill payments. The worksheet reports `supplier_debit_inr`, `bank_credit_inr` and `tds_credit_inr` once per supported voucher. Use `supplier_allocation_inr` for its bill shares. Read `invoice_review` once per bill for differences across all accepted allocations. Never sum statement rows, credits and bill shares together. Reopen the trace before exporting an older preview.
+
+Run `python -m pytest -q tests/test_withholding.py tests/test_withholding_pilot.py`, `python -m tests.pilot_browser` and `python -m tests.returns_browser`. The last check holds the document response open during refresh and verifies that new Day Book controls become usable after loading.
 
 ### Returned payments and repeated references
 

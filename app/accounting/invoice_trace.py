@@ -18,7 +18,8 @@ from app.accounting.financial_intelligence import (
     valid_date,
 )
 
-VERSION = 2
+VERSION = 3
+TDS_LEDGER = "TDS Payable"
 GSTIN = re.compile(r"[A-Za-z0-9]{15}")
 COLUMNS = {
     "supplier_gstin",
@@ -112,6 +113,43 @@ def _register(raw, month, label):
         raise TraceError(f"Check the {label} UTF-8 CSV.") from exc
 
 
+def _withholding(row, ledger, party):
+    """Recognise one explicit credit only. No balancing guesses or tax rates."""
+    lines = row["lines"]
+    if len(lines) != 3:
+        return None
+    by_name = {line["ledger"]: (i, line) for i, line in enumerate(lines, 1)}
+    if set(by_name) != {party, ledger, TDS_LEDGER}:
+        return None
+    bank_line, bank_credit = by_name[ledger]
+    tds_line, tds_credit = by_name[TDS_LEDGER]
+    supplier_line, supplier = by_name[party]
+    cash = tally._paise(bank_credit["amount"])
+    tds = tally._paise(tds_credit["amount"])
+    debit = tally._paise(supplier["amount"])
+    if (
+        bank_credit["side"] != "Credit"
+        or tds_credit["side"] != "Credit"
+        or supplier["side"] != "Debit"
+        or "cheque" in tds_credit
+        or cash is None
+        or cash <= 0
+        or tds is None
+        or tds <= 0
+        or debit is None
+        or cash + tds != -debit
+    ):
+        return None
+    return {
+        "ledger": TDS_LEDGER,
+        "bank_credit": money(cash),
+        "tds_credit": money(tds),
+        "bank_line": bank_line,
+        "tds_line": tds_line,
+        "supplier_line": supplier_line,
+    }
+
+
 def _bill(xml, row, ledger):
     """Validate the entire party line before using any individual bill."""
     field = tally._field
@@ -136,12 +174,19 @@ def _bill(xml, row, ledger):
         or len(entries) != len(row["lines"])
         or (reference and _key(supplier, reference) != key)
     ):
-        return key, False, []
+        return key, False, [], None
     has_bank = any(field(e, "LEDGERNAME") == ledger for e in entries)
-    if (purchase and has_bank) or (
-        not purchase and (not has_bank or len(entries) != 2)
-    ):
-        return key, False, []
+    withholding = None
+    if purchase:
+        if has_bank:
+            return key, False, [], None
+    elif not has_bank or len({party.casefold(), ledger.casefold(), TDS_LEDGER.casefold()}) != 3:
+        # Never treat the reserved withholding ledger as a bank or supplier.
+        return key, False, [], None
+    elif len(entries) != 2:
+        withholding = _withholding(row, ledger, party)
+        if not withholding:
+            return key, False, [], None
     parts = []
     seen = set()
     total = 0
@@ -157,7 +202,7 @@ def _bill(xml, row, ledger):
             or not amount
             or (amount > 0) != purchase
         ):
-            return key, False, []
+            return key, False, [], None
         seen.add(bill_key)
         total += amount
         parts.append(
@@ -171,8 +216,9 @@ def _bill(xml, row, ledger):
     if total != tally._paise(field(lines[0], "AMOUNT")) or abs(total) != tally._paise(
         row["credit"]
     ):
-        return key, False, []
-    return key, True, parts if len(parts) > 1 else []
+        return key, False, [], None
+    allocations = parts if withholding or len(parts) > 1 else []
+    return key, True, allocations, withholding
 
 
 def _conflicts(xml):
@@ -210,19 +256,22 @@ def _postings(raw, monthly, book, held, flagged):
             "amount": row["credit"],
         }
         try:
-            key, supported, parts = _bill(xml, row, monthly["ledger"])
+            key, supported, parts, withholding = _bill(xml, row, monthly["ledger"])
         except tally.DayBookError:
-            key, supported, parts = None, False, []
+            key, supported, parts, withholding = None, False, [], None
         entry["supported"] = supported
+        if withholding:
+            entry["withholding"] = withholding
         if parts:
             entry["allocations"] = parts
         elif (
             payment
             and not supported
-            and len(list(xml.iter("BILLALLOCATIONS.LIST"))) > 1
+            and (len(list(xml.iter("BILLALLOCATIONS.LIST"))) > 1 or (not key and len(row["lines"]) > 2))
         ):
             entry["problem"] = (
-                "Check the bill names, allocation types, currency, signs and total against the supplier line."
+                "Check bill references, currency and signs against the supplier debit. "
+                "Use one bank credit and at most one separate TDS Payable credit."
             )
         if supported:
             entry["party"] = tally._field(xml, "PARTYLEDGERNAME")
@@ -306,9 +355,8 @@ def _resolve_batches(pending, groups, conflicts, unlinked):
             )
             continue
         debits = [tally._paise(b["amount"]) for b in record["bank"]]
-        if any(d is None or d >= 0 for d in debits) or -sum(debits) != tally._paise(
-            record["amount"]
-        ):
+        expected = record.get("withholding", {}).get("bank_credit", record["amount"])
+        if any(d is None or d >= 0 for d in debits) or -sum(debits) != tally._paise(expected):
             reasons[row] = "The linked statement debits do not reproduce the payment."
             continue
         earliest = min([record["date"], *(b["date"] for b in record["bank"])])
@@ -367,6 +415,7 @@ def _resolve_batches(pending, groups, conflicts, unlinked):
                     "date": record["date"],
                     "amount": part["amount"],
                     "allocation": part["position"],
+                    "has_withholding": "withholding" in record,
                     "case": record["case"],
                     "bank_status": record["bank_status"],
                     "party": record["party"],
@@ -445,6 +494,20 @@ def _assess(item):
             return
     amount = sum(tally._paise(p["amount"]) for p in payments)
     gap = tally._paise(invoice["gross"]) - amount
+    if any(p.get("has_withholding") for p in payments):
+        # A bill reference allocates the supplier debit. It cannot split the
+        # bank and TDS credits. Keep cash-only fields unavailable.
+        item.update(supplier_allocated=money(amount), gross_less_allocated=money(gap))
+        issues.append(
+            "Verify the TDS Payable credit against independent evidence. "
+            "The supplier allocation includes withholding and does not prove cash paid per bill."
+        )
+        if gap:
+            issues.append(
+                "Supplier allocations fall short of invoice gross."
+                if gap > 0 else "Supplier allocations exceed invoice gross."
+            )
+        return
     item.update(linked_amount=money(amount), gross_less_linked=money(gap))
     if gap:
         issues.append(
@@ -541,7 +604,20 @@ def trace(register, portal, daybook, monthly, *, window=None):
             groups[key][
                 "purchases" if record["kind"] == "Purchase" else "payments"
             ].append(record)
-    batches = _resolve_batches(pending, groups, conflicts, unlinked)
+    accepted = _resolve_batches(pending, groups, conflicts, unlinked)
+    batches = [r for r in accepted if "withholding" not in r]
+    withheld_tax = [r for r in accepted if "withholding" in r]
+    if withheld_tax:
+        context["withholding_payments"] = withheld_tax
+        context["withholding_totals"] = {
+            "supplier_debit": money(sum(paise(r["amount"]) for r in withheld_tax)),
+            "bank_credit": money(
+                sum(paise(r["withholding"]["bank_credit"]) for r in withheld_tax)
+            ),
+            "tds_credit": money(
+                sum(paise(r["withholding"]["tds_credit"]) for r in withheld_tax)
+            ),
+        }
     items = []
     for (gstin, invoice), group in sorted(groups.items()):
         item = {"gstin": gstin, "invoice": invoice, **group}

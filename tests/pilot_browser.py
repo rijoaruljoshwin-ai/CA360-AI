@@ -599,13 +599,16 @@ def exercise_statement_mapping(staff, reviewer):
     expect(panel).to_contain_text("Statement column mapping")
 
 
-def exercise_trace(staff, reviewer, other, *, grouped=False):
+def exercise_trace(staff, reviewer, other, *, grouped=False, tds=False):
     book, statement, register, portal = (
         ("synthetic_group_payment.xml", "synthetic_group_statement.csv",
          "synthetic_group_register.csv", "synthetic_group_2b.csv") if grouped else
         ("synthetic_bill_trace_nov2026.xml", "synthetic_bill_trace_nov2026.csv",
          "purchase_register_nov2026.csv", "gstr2b_export_nov2026.csv")
     )
+    if tds:
+        book, statement = "synthetic_tds_payment.xml", "synthetic_tds_statement.csv"
+
     def refresh(page):
         page.locator("#refresh").click()
         expect(page.locator("#refresh")).to_be_enabled()
@@ -645,6 +648,8 @@ def exercise_trace(staff, reviewer, other, *, grouped=False):
     count = 1 if grouped else 2
     expect(staff.locator("#status")).to_contain_text(f"Exceptions found {count}")
     gid = staff.locator("#status").inner_text().split()[1]
+    if tds:
+        count = 2
     for page in [reviewer, staff]:
         page.locator("#trace-panel > summary").click()
         page.locator("#trace-load").click()
@@ -665,7 +670,13 @@ def exercise_trace(staff, reviewer, other, *, grouped=False):
             expect(proof).to_contain_text("Bill 1 · INV-001")
             expect(proof).to_contain_text("Bill 2 · INV-002")
             expect(proof).to_contain_text("Statement row 2 · BANK-77")
-            expect(proof).to_contain_text("₹20,800.00 across linked payments")
+            if tds:
+                expect(proof).to_contain_text("Supplier debit ₹20,800.00")
+                expect(proof).to_contain_text("Bank debit on statement ₹20,600.00")
+                expect(proof).to_contain_text("TDS Payable (line 3) ₹200.00")
+                expect(case).to_contain_text("Verify the TDS Payable credit")
+            else:
+                expect(proof).to_contain_text("₹20,800.00 across linked payments")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             proof.get_by_role("button", name="Return to invoice").click()
             expect(inspect).to_be_focused()
@@ -673,12 +684,16 @@ def exercise_trace(staff, reviewer, other, *, grouped=False):
                 proof.get_by_role("button", name="Download allocation worksheet").click()
             with download.value.path().open(encoding="utf-8-sig", newline="") as worksheet:
                 rows = list(csv.DictReader(worksheet))
-            assert [r["linked_inr"] for r in rows if r["linked_inr"]] == ["11800.00", "9000.00"]
+            column = "supplier_allocation_inr" if tds else "linked_inr"
+            assert [r[column] for r in rows if r[column]] == ["11800.00", "9000.00"]
+            if tds:
+                assert not any(r["linked_inr"] for r in rows)
+                assert [r["tds_credit_inr"] for r in rows if r["tds_credit_inr"]] == ["200.00"]
             expect(page.locator("#refresh")).to_be_enabled()
         else:
             expect(case).to_contain_text("Statement row 4")
         expect(case).to_contain_text("Taxable ₹500.00 · Tax ₹90.00")
-        expect(case).to_contain_text("Gross less linked debits ₹440.00")
+        expect(case).to_contain_text("Gross less allocations ₹440.00" if tds else "Gross less linked debits ₹440.00")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if page is reviewer:
             page.locator("#trace-gst").select_option("")
@@ -823,6 +838,7 @@ def main():
                 exercise_financial(staff, reviewer)
                 exercise_trace(staff, reviewer, other)
                 exercise_trace(staff, reviewer, other, grouped=True)
+                exercise_trace(staff, reviewer, other, grouped=True, tds=True)
                 principal.once("dialog", lambda dialog: dialog.accept())
                 principal.get_by_role("button", name="Revoke access for clerk").click()
                 expect(

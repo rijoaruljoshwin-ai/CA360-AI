@@ -254,11 +254,11 @@ def _worksheet_links(evidence, payments):
 
 def _worksheet(evidence, digest):
     """Separate the payment, bank and bill amounts so each is recorded once."""
-    payments = evidence["shared_payments"] + [
+    payments = evidence["shared_payments"] + evidence.get("withholding_payments", []) + [
         v for v in evidence["unlinked"] if v.get("problem")
     ]
     if not payments:
-        raise HTTPException(409, "No multi-bill payment in this selection.")
+        raise HTTPException(409, "No allocation worksheet for this selection.")
     out = io.StringIO(newline="")
     fields = (
         "record",
@@ -293,6 +293,13 @@ def _worksheet(evidence, digest):
         )
     if evidence.get("reference_checks"):
         fields += ("reference_checks", "reference_evidence_inr")
+    has_tds = any("withholding" in v for v in payments)
+    if has_tds:
+        fields += (
+            "supplier_line", "bank_line", "tds_line", "tds_ledger",
+            "supplier_debit_inr", "bank_credit_inr", "tds_credit_inr",
+            "supplier_allocation_inr", "gross_less_allocated_inr", "tax_difference_inr",
+        )
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(
@@ -329,20 +336,37 @@ def _worksheet(evidence, digest):
         )
     group_rows = _worksheet_links(evidence, payments)
     for v in sorted(payments, key=lambda r: r["row"]):
+        tds = v.get("withholding")
         common = {
             "daybook_row": v["row"],
             "case": v["case"],
-            "status": "linked" if v["supported"] else "withheld",
+            "status": "withheld" if not v["supported"] else ("review" if tds else "linked"),
         }
+        credits = {}
+        if tds:
+            credits = {
+                "supplier_line": tds["supplier_line"],
+                "bank_line": tds["bank_line"],
+                "tds_line": tds["tds_line"],
+                "tds_ledger": bank._cell(tds["ledger"]),
+            }
+            if v["supported"]:
+                credits.update(
+                    supplier_debit_inr=v["amount"],
+                    bank_credit_inr=tds["bank_credit"],
+                    tds_credit_inr=tds["tds_credit"],
+                    reason="Ledger evidence only. Verify withholding separately. No per-bill cash split.",
+                )
         writer.writerow(
             {
                 **common,
                 "record": "payment",
                 "voucher": bank._cell(v["voucher"]),
                 "date": v["date"],
-                "payment_inr": v["amount"],
+                "payment_inr": v["amount"] if not tds and v.get("allocations") else None,
                 "bank_status": v["bank_status"],
                 "reason": v.get("problem", ""),
+                **credits,
             }
         )
         for row in v["bank"]:
@@ -366,9 +390,23 @@ def _worksheet(evidence, digest):
                     "gstin": bank._cell(a["gstin"]),
                     "invoice": bank._cell(a["invoice"]),
                     "declared_inr": a["amount"],
-                    "linked_inr": a["amount"] if v["supported"] else None,
+                    "linked_inr": a["amount"] if v["supported"] and not tds else None,
+                    **({"supplier_allocation_inr": a["amount"]} if tds and v["supported"] else {}),
                 }
             )
+    if has_tds:
+        # A bill may occur in several payments. Emit differences once per bill.
+        for item in evidence["items"]:
+            if "supplier_allocated" in item:
+                writer.writerow({
+                    "record": "invoice_review",
+                    "status": "review",
+                    "gstin": bank._cell(item["gstin"]),
+                    "invoice": bank._cell(item["invoice"]),
+                    "gross_less_allocated_inr": item["gross_less_allocated"],
+                    "tax_difference_inr": item["tax_difference"],
+                    "reason": " ".join(item["issues"]),
+                })
     for row, link in group_rows.values():
         kind = "reversal" if "reversal_group" in link else "reference"
         column = (

@@ -85,6 +85,31 @@ def check_trace(page, params, other_range):
     expect(results).to_be_empty()
 
 
+def check_delayed_documents(page, book):
+    """Hold the response until the new review card is on screen."""
+    page.locator("#filter").select_option("closed")
+    page.locator("#source-files > summary").click()
+    expect(page.locator("#documents article").first).to_be_visible()
+    pending = []
+    pattern = "**/api/documents?metadata_only=true*"
+    page.route(pattern, lambda route: pending.append(route))
+    inspect = page.locator("#inspect-" + book)
+    with page.expect_request(pattern):
+        page.locator("#refresh").click()
+    expect(inspect).to_be_visible()
+    try:
+        assert inspect.is_disabled(), "New review action is clickable while refresh is busy"
+    finally:
+        pending[0].continue_()
+        page.unroute(pattern)
+    expect(inspect).to_be_enabled()
+    inspect.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#tally-results")).to_contain_text("Saved Day Book")
+    expect(page.locator("#status")).to_have_text("Opened saved Day Book.")
+    page.locator("#source-files > summary").click()
+
+
 def check_range(page, params):
     page.locator("#filter").select_option("closed")
     inspect = page.locator("#period-inspect-" + params["range_id"])
@@ -197,6 +222,7 @@ def main():
                     page.set_default_timeout(5000)
                     page.on("pageerror", lambda err: errors.append(str(err)))
                     sign_in(page, user, f"http://127.0.0.1:{port}", PASSWORD)
+                    check_delayed_documents(page, book)
                     check_trace(page, params, other_range)
                     check_range(page, params)
                     if user == "worker":

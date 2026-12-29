@@ -225,8 +225,16 @@ async function refresh() {
   findings = results.findings.filter(f => f.reconciliation_run_id);
   renderReviews();
   renderFindings();
-  if ($("source-files").open) await loadDocuments();
-  if (session.role === "admin" && $("audit").open) await audit();
+  // These controls did not exist when run() disabled the desk. Restore
+  // them before the caller returns keyboard focus to the new review.
+  const added = document.querySelectorAll("#desk button:enabled, #desk select:enabled");
+  added.forEach(el => el.disabled = true);
+  try {
+    if ($("source-files").open) await loadDocuments();
+    if (session.role === "admin" && $("audit").open) await audit();
+  } finally {
+    added.forEach(el => el.disabled = false);
+  }
 }
 function saveDownload(blob, filename) {
   const link = node("a");
