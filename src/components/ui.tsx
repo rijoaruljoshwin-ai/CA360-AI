@@ -1,10 +1,28 @@
 import { X } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useEffect, useRef, type ReactNode } from 'react';
 
 export function Drawer({ open, onClose, title, subtitle, children, footer }: {
   open: boolean; onClose: () => void; title: string; subtitle?: string;
   children: ReactNode; footer?: ReactNode;
 }) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement;
+    const root = document.getElementById('root');
+    const wasInert = root?.inert;
+    // Keep the underlying page out of the tab order while the drawer is open.
+    if (root) root.inert = true;
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
+      if (root) root.inert = !!wasInert;
+      if (trigger instanceof HTMLElement && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     if (open) window.addEventListener('keydown', h);
@@ -12,8 +30,9 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }: {
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 flex justify-end no-print" role="dialog" aria-modal>
+  // Animated page containers can make fixed descendants scroll with the page.
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex justify-end no-print" role="dialog" aria-label={title} aria-modal>
       <div className="absolute inset-0 bg-navy-900/40 backdrop-blur-[2px]" onClick={onClose} />
       <aside className="relative w-full max-w-xl bg-white dark:bg-navy-800 shadow-drawer h-full flex flex-col animate-fade-in">
         <header className="flex items-start justify-between gap-4 border-b border-ink-200 dark:border-navy-700 px-5 py-4">
@@ -21,14 +40,15 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }: {
             <h3 className="text-[15px] font-semibold text-ink-900 dark:text-white">{title}</h3>
             {subtitle && <p className="text-[12px] text-ink-500 mt-0.5">{subtitle}</p>}
           </div>
-          <button onClick={onClose} className="btn-ghost !px-2" aria-label="Close">
+          <button ref={closeButton} onClick={onClose} className="btn-ghost !px-2" aria-label="Close">
             <X size={17} />
           </button>
         </header>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && <footer className="border-t border-ink-200 dark:border-navy-700 px-5 py-3 flex flex-wrap gap-2">{footer}</footer>}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

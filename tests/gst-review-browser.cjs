@@ -46,9 +46,23 @@ const sample = JSON.parse(fs.readFileSync(__dirname+'/reviewFullDemo.json','utf8
   assert.equal(await panel.getByRole('button',{name:/Review INV-/}).count(),1)
   await panel.getByText('Unavailable',{exact:true}).first().waitFor()
   const select=panel.getByRole('button',{name:/Review INV-003/})
-  await select.focus();await page.keyboard.press('Enter')
+  async function openScrolledEvidence(button) {
+    await button.evaluate(el=>el.scrollIntoView({block:'center'}))
+    await button.focus()
+    await page.keyboard.press('Enter')
+    const drawer=page.getByRole('dialog')
+    await drawer.waitFor()
+    assert.equal(await drawer.evaluate(el=>{
+      const box=el.getBoundingClientRect()
+      return Math.abs(box.top)<1 && Math.abs(box.bottom-window.innerHeight)<1
+    }),true,'Scrolled invoice evidence must cover the viewport')
+    const close=drawer.getByRole('button',{name:'Close',exact:true})
+    await close.click({trial:true})
+    return close
+  }
+  const close=await openScrolledEvidence(select)
   await page.getByText('Exception — INV-003',{exact:true}).waitFor()
-  await page.getByRole('button',{name:'Close'}).click()
+  await close.click()
   await start(); await page.getByText('Running reconciliation…',{exact:true}).waitFor()
   assert.equal(await panel.count(),0)
   await panel.waitFor()
@@ -59,6 +73,11 @@ const sample = JSON.parse(fs.readFileSync(__dirname+'/reviewFullDemo.json','utf8
   await page.setViewportSize({width:360,height:800})
   const overflow=await panel.evaluate(el=>el.scrollWidth>el.clientWidth+1)
   assert.equal(overflow,false,'Review panel must not horizontally overflow at 360px')
+  const mobileReview=panel.getByRole('button',{name:/Review INV-002/})
+  await openScrolledEvidence(mobileReview)
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({state:'hidden'})
+  assert.equal(await mobileReview.evaluate(el=>el===document.activeElement),true)
   next='error';await start();await page.getByText('Synthetic upload failure',{exact:false}).waitFor()
   assert.equal(await panel.count(),0)
   next='wrong';await start();await page.getByText('Client or period mismatch',{exact:false}).waitFor()
