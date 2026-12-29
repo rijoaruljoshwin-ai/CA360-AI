@@ -438,6 +438,8 @@ def rollforward_report(request: Request):
 
 def _rollforward(request, exporting=False):
     keys = ["client_id", "range_id", "run_ids"] + (["fingerprint"] if exporting else [])
+    if "prior_review_id" in request.query_params:
+        keys.append("prior_review_id")
     selection = dict(zip(keys, _parameters(request, keys), strict=True))
     cid, rid = selection["client_id"], selection["range_id"]
     ids = selection["run_ids"].split(",")
@@ -454,6 +456,11 @@ def _rollforward(request, exporting=False):
             raise HTTPException(409, "Use an independently approved continuous range.")
         if len(ids) != len(window["months"]):
             raise HTTPException(400, "Choose one GST comparison for every month.")
+        prior = None
+        if "prior_review_id" in selection:
+            if len(selection["prior_review_id"]) > 96:
+                raise HTTPException(400, "Check the preceding month review ID.")
+            prior = bank._read(conn, selection["prior_review_id"], cid)
         inputs, originals = [], []
         hashes = set()
         for gid, month in zip(ids, window["months"], strict=True):
@@ -485,7 +492,7 @@ def _rollforward(request, exporting=False):
                 "statement": {"id": report["statement_id"], "sha256": report["statement_sha256"]},
             })
         try:
-            data = supplier_rollforward.compare(inputs, window)
+            data = supplier_rollforward.compare(inputs, window, prior=prior)
         except invoice_trace.TraceError as exc:
             raise HTTPException(400, str(exc)) from exc
         evidence = {**data, "client_id": cid, "client_name": client["name"], "range_id": rid,
@@ -509,7 +516,10 @@ def _rollforward_csv(data, digest):
               "supplier_allocated_inr", "gross_less_allocated_inr", "tax_difference_inr", "status", "reason",
               "as_of", "included", "excluded", "age_days", "opening_uncovered_inr", "matched_gross_inr",
               "applied_inr", "uncovered_inr", "excess_inr", "age_0_30_inr", "age_31_60_inr",
-              "age_61_plus_inr", "month_bank_debit_inr", "month_tds_credit_inr", "month_supplier_debit_inr")
+              "age_61_plus_inr", "month_bank_debit_inr", "month_tds_credit_inr", "month_supplier_debit_inr",
+              "prior_closing_inr", "opening_inr", "opening_gap_inr", "original_transaction",
+              "scenario_gross_inr", "note_reductions_inr", "scenario_shares_inr", "returned_inr", "scenario_uncovered_inr",
+              "scenario_excess_inr", "event_amount_inr", "event_date")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(dict(record="comparison", sha256=digest, status="REVIEW_ONLY",
@@ -520,6 +530,31 @@ def _rollforward_csv(data, digest):
         for kind in ("register", "gstr2b", "daybook", "statement"):
             writer.writerow(dict(record="source", period=source["period"], source=kind,
                                  source_id=bank._cell(source[kind]["id"]), sha256=source[kind]["sha256"]))
+    opening = data["opening_check"]
+    for ledger in ("bank", "books"):
+        writer.writerow(dict(record="opening_check", period=opening["period"], source=ledger,
+                             source_id=bank._cell(opening["review_id"]) if "review_id" in opening else "",
+                             sha256=opening.get("fingerprint"), status=opening["status"],
+                             prior_closing_inr=opening.get(ledger + "_closing"),
+                             opening_inr=opening[ledger + "_opening"], opening_gap_inr=opening.get(ledger + "_gap")))
+    if "review_id" in opening:
+        for kind in ("statement", "daybook"):
+            writer.writerow(dict(record="prior_source", period=opening["prior_period"], source=kind,
+                                 source_id=bank._cell(opening["review_id"]), sha256=opening[kind + "_sha256"]))
+    for item in data["adjustment_scenarios"]:
+        ref = dict(gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]), status=item["status"])
+        writer.writerow(dict(record="scenario", **ref, scenario_gross_inr=item["gross"],
+                             note_reductions_inr=item.get("reductions"), scenario_shares_inr=item.get("shares"),
+                             returned_inr=item.get("returned"), scenario_uncovered_inr=item.get("uncovered"),
+                             scenario_excess_inr=item.get("excess"), reason="Review only. Excluded from primary totals."))
+        for event in item["events"]:
+            is_return = event["kind"] == "bank_return"
+            writer.writerow(dict(record=event["kind"], **ref, event_date=event["date"], period=event["period"],
+                                 source="statement" if is_return else "daybook", source_row=event["row"],
+                                 position=event.get("line"), event_amount_inr=event["amount"],
+                                 voucher="" if is_return else bank._cell(event["reference"]),
+                                 transaction=bank._cell(event["reference"]) if is_return else "",
+                                 original_transaction=bank._cell(event["original"]) if is_return else ""))
     controls = data["controls"]
     writer.writerow(dict(record="coverage", as_of=controls["as_of"], included=controls["included"],
                          excluded=controls["excluded"], uncovered_inr=controls["uncovered"],

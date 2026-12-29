@@ -14,10 +14,11 @@ from playwright.sync_api import expect, sync_playwright
 from app.backend.tenant_pilot import create_pilot
 from tests.pilot_browser import sign_in
 from tests.test_supplier_rollforward_pilot import seed
+from tests.test_supplier_adjustments_pilot import adjusted_seed
 from tests.test_tally_pilot import PASSWORD, client
 
 
-def main():
+def exercise(adjusted):
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         root, key = Path(tmp), os.urandom(32)
         app = create_pilot(root, file_key=key)
@@ -30,7 +31,7 @@ def main():
                     res = users["owner"].post("/api/security/assignments?client_id=c1",
                                                json={"username":user,"grant":True})
                     assert res.status_code == 200
-            query = seed(users)
+            query = adjusted_seed(users) if adjusted else seed(users)
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(create_pilot(root,port,file_key=key),
@@ -57,31 +58,47 @@ def main():
                         for select,gid in zip(page.locator("#rollforward-pairs select").all(),
                                               query["run_ids"].split(","),strict=True):
                             select.select_option(gid)
+                        if adjusted:
+                            page.locator("#rollforward-prior").select_option(query["prior_review_id"])
                         page.get_by_role("button",name="Compare supplier allocations").click()
                         result=page.locator("#rollforward-results")
-                        expect(result).to_contain_text("Supplier debit ₹20,800.00")
-                        expect(result).to_contain_text("Bank debit ₹20,600.00")
-                        expect(result).to_contain_text("TDS credit ₹200.00")
-                        expect(result).to_contain_text("Uncovered gross ₹12,240.00")
-                        result.get_by_text("Monthly movements (2)",exact=True).click()
-                        expect(result).to_contain_text("Prior uncovered ₹20,240.00")
-                        result.get_by_text("Supplier age analysis (1)",exact=True).click()
-                        expect(result).to_contain_text("31–60 days ₹440.00")
-                        result.get_by_text("Invoice evidence (3)",exact=True).click()
-                        bill=result.locator(".bank-case").filter(has_text="INV-002")
-                        bill.locator("summary").focus()
-                        page.keyboard.press("Enter")
-                        expect(bill).to_contain_text("Gross less allocations ₹440.00")
-                        expect(bill).to_contain_text("GST difference ₹90.00")
+                        if adjusted:
+                            expect(result).to_contain_text("Opening check · agrees")
+                            expect(result).to_contain_text("Bank gap ₹0.00")
+                            result.get_by_text("Adjustment scenarios (1)",exact=True).click()
+                            panel = result.locator(".bank-case").filter(has_text="INV-001")
+                            panel.locator("summary").focus()
+                            page.keyboard.press("Enter")
+                            expect(panel).to_contain_text("Scenario uncovered ₹880.00")
+                            expect(panel).to_contain_text("RET-1 against PART-BANK")
+                        else:
+                            expect(result).to_contain_text("Supplier debit ₹20,800.00")
+                            expect(result).to_contain_text("Bank debit ₹20,600.00")
+                            expect(result).to_contain_text("TDS credit ₹200.00")
+                            expect(result).to_contain_text("Uncovered gross ₹12,240.00")
+                            result.get_by_text("Monthly movements (2)",exact=True).click()
+                            expect(result).to_contain_text("Prior uncovered ₹20,240.00")
+                            result.get_by_text("Supplier age analysis (1)",exact=True).click()
+                            expect(result).to_contain_text("31–60 days ₹440.00")
+                            result.get_by_text("Invoice evidence (3)",exact=True).click()
+                            bill=result.locator(".bank-case").filter(has_text="INV-002")
+                            bill.locator("summary").focus()
+                            page.keyboard.press("Enter")
+                            expect(bill).to_contain_text("Gross less allocations ₹440.00")
+                            expect(bill).to_contain_text("GST difference ₹90.00")
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                         with page.expect_download() as download:
                             result.get_by_role("button",name="Download supplier evidence CSV").click()
                         with download.value.path().open(encoding="utf-8-sig") as stream:
                             rows=list(csv.DictReader(stream))
-                        assert [r["bank_signed_inr"] for r in rows if r["record"]=="bank"]==["-1000.00","-19600.00"]
-                        assert [r["uncovered_inr"] for r in rows if r["record"]=="monthly_control"]==["20240.00","12240.00"]
-                        assert [r["age_31_60_inr"] for r in rows if r["record"]=="supplier_age"]==["440.00"]
-                        page.locator("#rollforward-pairs select").first.select_option("")
+                        if adjusted:
+                            assert [r["scenario_uncovered_inr"] for r in rows if r["record"]=="scenario"]==["880.00"]
+                            page.locator("#rollforward-prior").select_option("")
+                        else:
+                            assert [r["bank_signed_inr"] for r in rows if r["record"]=="bank"]==["-1000.00","-19600.00"]
+                            assert [r["uncovered_inr"] for r in rows if r["record"]=="monthly_control"]==["20240.00","12240.00"]
+                            assert [r["age_31_60_inr"] for r in rows if r["record"]=="supplier_age"]==["440.00"]
+                            page.locator("#rollforward-pairs select").first.select_option("")
                         expect(result).to_be_empty()
                         page.locator("#refresh").click()
                         expect(page.locator("#rollforward-panel")).to_be_hidden()
@@ -96,4 +113,5 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    exercise(False)
+    exercise(True)

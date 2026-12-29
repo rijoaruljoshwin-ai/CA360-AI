@@ -405,3 +405,22 @@ In Regulatory research, use **Check a regulatory transition** with synthetic inp
 - Original IMS credit notes for monthly recipients require the applicable GSTR-2B month. Coverage runs from November 2024 to November 2026. Compare [October 2024 FAQ 10](https://tutorial.gst.gov.in/downloads/news/additional_faqs_ims_17_10_2024.pdf#page=2) with [October 2025 FAQs 1–4](https://tutorial.gst.gov.in/downloads/news/creative_faq_on_gstr9_for_24_25_dt_15_oct_25_v6_final.pdf#page=2). Check current status, amendments, deadlines and eligibility independently.
 
 Coverage limits define the curated examples only. Refresh source checks, date intervals and boundary fixtures together. Run the focused tests with `python -m pytest -q tests/test_supplier_controls.py tests/test_supplier_rollforward*.py tests/test_regulatory_transitions.py tests/test_tenant_pilot.py`. Browser exercises are `python -m tests.supplier_rollforward_browser` and `python -m tests.pilot_browser`.
+
+## Supplier adjustment scenarios and opening checks (version 3)
+
+Open **Supplier allocations across approved months** in the authenticated invoice trace. Choose an approved range and a GST comparison for each month. To check the first opening, choose a preceding bank review. Without that selection both opening amounts remain visible and their verification status is **unverified**.
+
+The optional `prior_review_id` on the rollforward and report endpoints must identify an independently approved, balance-checked run with an approved Day Book for the immediately preceding month, same client and exact bank ledger. The server replays its originals and compares bank and books separately. Each gap is the selected opening less the corresponding previous closing. Matching amounts corroborate continuity of these files only. They cannot establish completeness, supplier opening liabilities or the correctness of a bank statement. The first opening is outside the selected payment range. Selecting the prior review never imports its invoices or payment activity.
+
+### Review scenarios
+
+Primary allocation controls still withhold affected payments. The separate worksheet recomputes the effect of a narrow set of adjustments over the selected invoices. It never posts, approves, changes a tax calculation or alters accepted totals.
+
+- A supported note needs an included, balanced INR credit or debit note, one supplier debit and an explicit Agst Ref bill allocation for its entire debit. Both references, GSTIN and party ledger must agree with a unique corroborated purchase. The note cannot predate that purchase. Counterpart postings must be credits outside the selected bank and TDS Payable ledgers. Verify the original commercial note independently.
+- Repeated note numbers, cumulative reductions above gross and unresolved linked vouchers remain subject to review. Unsupported notes stay in the original adjustments list. Conflicting links propagate through shared payments.
+- A return needs an exact reversal reference from a later month. Only standalone, unallocated credits against one matched bank debit for a single bill without withholding are modelled. A partial or complete return can comprise multiple distinct credits. Same-month, excessive, duplicate, chained, split-debit and ambiguous returns remain outside this calculation.
+- The scenario computes gross less supported reductions less supplier shares plus returned cash. Positive differences are uncovered and negative differences appear separately as excess. No cash or withholding is prorated across bills. A missing or withheld scenario does not mean a zero adjustment.
+
+For the synthetic split return test, gross ₹11,800 less notes ₹120 less supplier shares ₹11,800 plus returned cash ₹1,000 leaves ₹880 uncovered. **Adjustment scenarios** lists each event with its date, source row and reference. CSV summary rows use separate scenario columns. Event amounts are positive magnitudes whose direction follows their record type. Avoid adding event rows to summary rows. Export rechecks the approved range, prior evidence if selected and the full comparison fingerprint. Reopen any older comparison before exporting.
+
+Run `python -m pytest -q tests/test_supplier_adjustments*.py` and `python -m tests.supplier_rollforward_browser` for the focused tests. Fixtures are synthetic and run in temporary workspaces.

@@ -14,11 +14,11 @@ API = "/api/invoice-trace/rollforward"
 CSV = API + "-report"
 
 
-def seed(users):
+def seed(users, files=None):
     staff, reviewer = users["worker"], users["reviewer"]
     runs, ids = [], []
     for label, period, name in (("nov2026","2026-11","nov"),("dec2026","2026-12","dec")):
-        register, portal, xml, statement = fixture(name)
+        register, portal, xml, statement = fixture(name) if files is None else files[len(runs)]
         ids.append(gst_run(staff, period, register, portal))
         runs.append(periods.month(users,label,period,xml_filter=lambda _:xml,csv_filter=lambda _:statement))
     res = staff.post(periods.BASE+"/submit",json=periods.register(staff,runs))

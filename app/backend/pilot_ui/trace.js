@@ -7,11 +7,13 @@ const traceDesk = (() => {
   let sources = [], ranges = [], revision = 0;
   const rollPanel = $("rollforward-panel"), rollRange = $("rollforward-range");
   const rollPairs = $("rollforward-pairs"), rollResults = $("rollforward-results");
+  const prior = $("rollforward-prior");
   let rollRevision = 0;
   function clearRoll() { rollRevision++; rollResults.replaceChildren(); }
   function resetRoll() {
     clearRoll();
     rollRange.replaceChildren();
+    prior.replaceChildren(new Option("Opening not verified",""));
     rollPairs.replaceChildren();
     rollPanel.hidden = true;
     rollPanel.open = false;
@@ -24,11 +26,19 @@ const traceDesk = (() => {
     rollPanel.hidden = false;
     rollRange.add(new Option("Choose approved range",""));
     for (const r of usable) rollRange.add(new Option(r.from + " – " + r.through + " · " + r.id,r.id));
+    prior.onchange = clearRoll;
     rollRange.onchange = () => {
+      prior.replaceChildren(new Option("Opening not verified",""));
       clearRoll();
       rollPairs.replaceChildren();
       const choice = usable.find(r => r.id === rollRange.value);
       if (!choice) return;
+      const [year,month] = choice.from.split("-").map(Number);
+      const preceding = month === 1 ? (year - 1) + "-12" : year + "-" + String(month - 1).padStart(2,"0");
+      for (const r of reviews) {
+        if (r.period === preceding && r.status === "APPROVED" && r.bank_version === 2)
+          prior.add(new Option(preceding + " · " + r.id,r.id));
+      }
       for (const id of choice.monthly_ids) {
         const month = byId.get(id);
         const input = field(rollPairs,month + " GST comparison","select","roll_run");
@@ -297,8 +307,10 @@ const traceDesk = (() => {
     });
   };
   function rollQuery() {
-    return new URLSearchParams({client_id:$("client").value,range_id:rollRange.value,
+    const query = new URLSearchParams({client_id:$("client").value,range_id:rollRange.value,
       run_ids:Array.from(rollPairs.querySelectorAll("select"),el=>el.value).join(",")});
+    if (prior.value) query.set("prior_review_id",prior.value);
+    return query;
   }
   function showRoll(data, query, version) {
     rollResults.append(node("h3",data.from + " – " + data.through + " · " + data.ledger),
@@ -312,6 +324,19 @@ const traceDesk = (() => {
     proof.append(node("summary","Sources and fingerprints"),node("p",data.range_fingerprint,"meta"));
     for (const src of data.sources) for (const kind of ["register","gstr2b","daybook","statement"])
       proof.append(node("p",src.period + " · " + kind + " · " + src[kind].id + " · " + src[kind].sha256,"meta"));
+    const opening = data.opening_check;
+    rollResults.append(node("h4","Opening check · " + words(opening.status)),
+      node("p",opening.period + " · Bank opening " + financialAmount(opening.bank_opening) +
+        " · Books opening " + financialAmount(opening.books_opening)));
+    if (opening.prior_period) {
+      rollResults.append(node("p",opening.prior_period + " · Bank closing " + financialAmount(opening.bank_closing) +
+        " · Bank gap " + financialAmount(opening.bank_gap) + " · Books closing " + financialAmount(opening.books_closing) +
+        " · Books gap " + financialAmount(opening.books_gap),opening.status === "difference" ? "financial-warning" : "meta"));
+      proof.append(node("p","Prior review " + opening.review_id + " · " + opening.fingerprint,"meta"),
+        node("p","Prior statement " + opening.statement_sha256 + " · Prior Day Book " + opening.daybook_sha256,"meta"));
+    } else {
+      rollResults.append(node("p","Select the preceding approved bank review to check both openings.","meta"));
+    }
     rollResults.append(proof);
     const showList = (title, records, render) => {
       const panel = node("details",null,"bank-proof");
@@ -321,6 +346,27 @@ const traceDesk = (() => {
       };
       rollResults.append(panel);
     };
+    if (data.adjustment_scenarios.length) {
+      rollResults.append(node("p","Adjustment scenarios are for review only. They do not change the totals above or post entries.","financial-warning"));
+      showList("Adjustment scenarios",data.adjustment_scenarios,bill=>{
+        const section = node("details",null,"bank-case");
+        section.append(node("summary",bill.invoice + " · " + bill.gstin + " · " + words(bill.status)));
+        section.ontoggle = () => {
+          if (!section.open || section.childElementCount > 1) return;
+          if (bill.status === "withheld") {
+            section.append(node("p","Conflicting evidence. Review the linked vouchers and bank cases."));
+            return;
+          }
+          section.append(node("p","Gross " + financialAmount(bill.gross) + " − notes " + financialAmount(bill.reductions) +
+            " − supplier shares " + financialAmount(bill.shares) + " + returned cash " + financialAmount(bill.returned)),
+            node("p","Scenario uncovered " + financialAmount(bill.uncovered) + " · Excess " + financialAmount(bill.excess)));
+          appendRows(section,bill.events,e=>node("p",e.date + " · " + words(e.kind) + " · " + e.reference +
+            (e.original ? " against " + e.original + " · Statement" : " · Day Book") + " row " + e.row +
+            (e.line ? " · Position " + e.line : "") + " · " + financialAmount(e.amount)));
+        };
+        return section;
+      });
+    }
     const controls = data.controls;
     rollResults.append(node("h4","Purchase coverage at " + controls.as_of),
       node("p","Uncovered gross " + financialAmount(controls.uncovered) +

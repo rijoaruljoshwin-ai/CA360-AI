@@ -5,10 +5,10 @@ No opening liability, tax entitlement, credit note or advance is inferred.
 """
 from collections import Counter, defaultdict
 
-from app.accounting import bank, bank_periods, invoice_trace as trace, supplier_controls, tally
+from app.accounting import bank, bank_periods, invoice_trace as trace, supplier_adjustments, supplier_controls, tally
 from app.accounting.financial_intelligence import money
 
-VERSION = 2
+VERSION = 3
 MAX_LINKS = 24000
 
 
@@ -16,7 +16,7 @@ def _units(value):
     return int(value.replace(".", ""))
 
 
-def compare(sources, window):
+def compare(sources, window, *, prior=None):
     if not 2 <= len(sources) <= bank_periods.MAX_MONTHS:
         raise trace.TraceError("Select two to six consecutive months.")
     if not window["continuity"] or window["status"] != "APPROVED":
@@ -24,6 +24,9 @@ def compare(sources, window):
     if [s[3]["review_id"] for s in sources] != [m["review_id"] for m in window["months"]]:
         raise trace.TraceError("Use every month in the selected range, in order.")
 
+    opening = supplier_adjustments.opening(window, prior)
+    candidates = {}
+    standalone = set()
     groups = defaultdict(lambda: dict(register=[], gstr2b=[], purchases=[], payments=[]))
     conflicts = defaultdict(list)
     supplier_checks = defaultdict(list)
@@ -35,6 +38,9 @@ def compare(sources, window):
 
     for register, portal, raw, monthly in sources:
         month = monthly["period"]
+        for case in monthly["cases"]:
+            if not case["books"] and len(case["bank"]) == 1 and case["status"] == "reversal":
+                standalone.add((month, case["bank"][0]["row"]))
         _, held, flagged = trace._bank_context(monthly, window)
         for kind, data in (("register", register), ("gstr2b", portal)):
             for key, record in trace._register(data, month, kind):
@@ -73,6 +79,9 @@ def compare(sources, window):
                 supplier = ""
             if row["category"] == "Journal" and not keys and not supplier:
                 continue
+            candidate = supplier_adjustments.reduction(xml, row, window["ledger"])
+            if candidate and keys == {candidate["key"]}:
+                candidates[n] = candidate
             adjustments.append({
                 "row": n, "voucher": row["number"], "kind": row["category"],
                 "date": row["date"], "voucher_credit": row["credit"],
@@ -138,6 +147,10 @@ def compare(sources, window):
     # reporting a complete range-wide balance. Individual allocated amounts
     # still describe corroborated selected evidence.
 
+    scenarios = supplier_adjustments.worksheet(
+        groups, pending, conflicts, adjustments, candidates, positions, window,
+        bool(global_checks or unassigned_payments), standalone,
+    )
     accepted = trace._resolve_batches(pending, groups, conflicts, unlinked)
     items = []
     adjustment_rows = {r["row"] for r in adjustments}
@@ -179,6 +192,7 @@ def compare(sources, window):
         "version": VERSION, "scope": "selected_evidence_only",
         "from": window["months"][0]["period"], "through": window["months"][-1]["period"],
         "ledger": window["ledger"], "items": items,
+        "opening_check": opening, "adjustment_scenarios": scenarios,
         "counts": dict(Counter(item["status"] for item in items)),
         "controls": supplier_controls.analyse(items, accepted, [m["period"] for m in window["months"]]),
         "payments": accepted, "unlinked": unlinked, "adjustments": adjustments,
