@@ -646,6 +646,126 @@ function voucherDetails(row) {
   }
   return item;
 }
+function trialSide(pair) {
+  if (pair.dr !== "0.00") return financialAmount(pair.dr) + " Dr";
+  if (pair.cr !== "0.00") return financialAmount(pair.cr) + " Cr";
+  return financialAmount("0.00");
+}
+
+function showTrialComparison(out, data) {
+  const amount = financialAmount;
+  const heading = node("h4","Ledger check · " + words(data.status));
+  heading.tabIndex = -1;
+  out.append(heading,node("p",data.differences + " ledger differences · Statement comparison " +
+    words(data.statement_check) + ". Positive gaps are debit differences. Negative gaps are credit differences."));
+  for (const [name,t] of Object.entries(data.totals)) {
+    out.append(node("p",words(name) + " · Dr " + amount(t.debit) + " · Cr " +
+      amount(t.credit) + " · Gap " + amount(t.gap)));
+  }
+  const s = data.statements;
+  if (s) {
+    out.append(node("h4","Period result " + amount(s.period_result)),
+      node("p","Result is the change in income less expenses. Closing figures include balances brought forward.","meta"));
+    for (const key of ["reconstructed","reported","declared"]) {
+      const r = s[key];
+      if (!r) continue;
+      const label = {reconstructed:"Calculated closing",reported:"CSV closing",declared:"Statement totals"}[key];
+      out.append(node("p",label + " · Assets " + amount(r.assets) + " · Liabilities " +
+        amount(r.liabilities) + " · Equity before result " + amount(r.equity) +
+        "\nIncome " + amount(r.income) + " · Expenses " + amount(r.expense) +
+        " · Result " + amount(r.result) + " · Equation gap " + amount(r.equation_gap)));
+    }
+    if (s.class_gaps) {
+      for (const [name, gap] of Object.entries(s.class_gaps)) {
+        if (gap !== "0.00") out.append(node("p",name + " statement gap " + amount(gap),"financial-warning"));
+      }
+    }
+  } else {
+    out.append(node("p","Statement totals withheld. Check opening balances and unresolved or absent vouchers.","financial-warning"));
+  }
+  out.append(node("p","Day Book SHA-256 " + data.daybook_sha256 + "\nCSV SHA-256 " +
+    data.controls_sha256 + "\nComparison " + data.fingerprint,"meta"));
+  const sorted = data.rows.slice().sort((a,b)=>Number(a.gap==="0.00")-Number(b.gap==="0.00"));
+  financialPages(out,sorted,r=>{
+    const row = node("article",null,"bank-proof");
+    row.append(node("b",r.ledger + " · " + r.account_class + " · CSV record " + r.control_row),
+      node("p","Opening " + trialSide(r.opening) + " · Dr " + amount(r.debit) + " · Cr " + amount(r.credit)),
+      node("p","Calculated " + trialSide(r.reconstructed) + " · Reported " + trialSide(r.reported) +
+        " · Gap " + amount(r.gap),r.gap !== "0.00" ? "financial-warning" : "meta"));
+    return row;
+  },"No ledger rows.");
+  heading.focus();
+}
+
+function trialPanel(data) {
+  const block = node("details",null,"bank-proof"), trial = data.trial;
+  block.append(node("summary","Trial balance · " + trial.rows.length + " ledgers"),
+    node("p","Included movements · Dr " + financialAmount(trial.debit) + " · Cr " +
+      financialAmount(trial.credit) + " · Opening balances excluded."));
+  if (data.counts.review || !data.counts.included) {
+    block.append(node("p","Incomplete Day Book. Only included vouchers contribute to movements.","financial-warning"));
+  }
+  if (data.document_id) {
+    block.append(node("p","Download the template and enter independent balances in INR. Use asset, liability, equity, income or expense. Enter 0 on unused sides. Add inactive ledgers with balances. The CSV is checked without saving it.","meta"),
+      node("p","Optional statement check: append five rows with account_class set to statement. Use each class as the ledger name, zero openings and the statement closing figures. Review only. No entries posted.","meta"));
+    const template = node("button","Download ledger template","secondary");
+    template.onclick = () => {
+      const lines = [data.trial_columns.join(",")];
+      for (const r of trial.rows) {
+        const values = [data.client_id,data.document_id,data.period,r.ledger];
+        if (values.some(v=>/^[=+@-]|[\u0000-\u001f]/u.test(v.normalize("NFKC").trimStart()))) {
+          message("A ledger identifier is unsafe for a spreadsheet. Prepare the CSV as plain text.",true);
+          return;
+        }
+        lines.push(values.map(v=>'"'+v.replaceAll('"','""')+'"').join(",") + ",,,,,");
+      }
+      saveDownload(new Blob([lines.join("\r\n")+"\r\n"],{type:"text/csv"}),"CA360-ledgers.csv");
+    };
+    const form = node("form",null,"row"), out = node("section");
+    const file = field(form,"Ledger balances (CSV)","input","trial_file");
+    file.type = "file";
+    file.accept = ".csv";
+    file.required = true;
+    file.oninput = () => out.replaceChildren();
+    form.append(node("button","Check balances"));
+    form.onsubmit = event => {
+      event.preventDefault();
+      const selected = file.files[0], revision = dayBookRevision;
+      out.replaceChildren();
+      run(async () => {
+        const result = await api("tally/documents/" + encodeURIComponent(data.document_id) +
+          "/trial-balance?" + new URLSearchParams({client_id:data.client_id}), selected,false,null,"text/csv");
+        if (revision !== dayBookRevision || selected !== file.files[0] || data.client_id !== $("client").value ||
+            result.document_id !== data.document_id || result.client_id !== data.client_id ||
+            result.period !== data.period) return "Selection changed. Check balances again.";
+        showTrialComparison(out,result);
+        return "Trial balance checked. No entries posted.";
+      });
+    };
+    block.append(template,form,out);
+  } else block.append(node("p","Open a saved Day Book to compare opening and closing balances.","meta"));
+  const ledger = node("details",null,"bank-proof");
+  ledger.append(node("summary","Ledger movements and voucher lines"));
+  ledger.ontoggle = () => {
+    if (!ledger.open || ledger.childElementCount > 1) return;
+    financialPages(ledger,trial.rows,r=>{
+      const row = node("details",null,"bank-case");
+      row.append(node("summary",r.ledger + " · Dr " + financialAmount(r.debit) +
+        " · Cr " + financialAmount(r.credit) + " · Net " + trialSide(r.movement)));
+      row.ontoggle = () => {
+        if (row.open && row.childElementCount === 1) financialPages(row,r.evidence,e=>{
+          const v = data.rows[e.voucher-1], line = v.lines[e.line-1];
+          return node("p",v.date + " · Voucher " + e.voucher + " (" + v.number + ") · Line " + e.line +
+            " · " + line.side + " " + line.amount.replace(/^-/,"") + " INR");
+        },"No postings.");
+      };
+      return row;
+    },"No included postings.");
+  };
+  block.append(ledger);
+  return block;
+}
+
 function showDayBook(data, source) {
   const panel = $("tally-results");
   panel.replaceChildren();
@@ -663,7 +783,7 @@ function showDayBook(data, source) {
     n.append(node("b",data.counts[status]),node("span",label));
     stats.append(n);
   }
-  panel.append(stats);
+  panel.append(stats,trialPanel(data));
   if (data.totals.length) {
     const table = node("table",null,"voucher-totals");
     table.append(node("caption","Included vouchers by type"));

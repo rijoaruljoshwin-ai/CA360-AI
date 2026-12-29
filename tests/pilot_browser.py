@@ -1,6 +1,7 @@
 """Optional end-to-end Chromium check. Uses temporary credentials and two firms."""
 
 import csv
+from io import StringIO
 import os
 import socket
 import time
@@ -94,6 +95,30 @@ def exercise_daybook(staff, reviewer, other):
     expect(saved).to_contain_text("Saved Day Book")
     expect(reviewer.locator("#tally-form")).to_be_hidden()
     expect(saved.locator("#tally-save")).to_have_count(0)
+    saved.get_by_text("Trial balance ·", exact=False).first.click()
+    saved.get_by_text("Ledger movements and voucher lines", exact=True).click()
+    saved.get_by_text("Components · Dr", exact=False).first.click()
+    expect(saved).to_contain_text("Voucher 1 (P-101) · Line 1")
+    with reviewer.expect_download() as template:
+        saved.get_by_role("button", name="Download ledger template").click()
+    with template.value.path().open(encoding="utf-8", newline="") as f:
+        header, *ledger_rows = csv.reader(f)
+    assert header[3] == "ledger" and all(len(r) == 9 for r in ledger_rows)
+    test_csv = StringIO()
+    writer = csv.writer(test_csv)
+    writer.writerow(header)
+    for r in ledger_rows:
+        writer.writerow([*r[:4], "asset", 0, 0, 0, 0])
+    file = saved.locator("[name=trial_file]")
+    file.set_input_files({"name":"balances.csv","mimeType":"text/csv","buffer":test_csv.getvalue().encode()})
+    saved.get_by_role("button",name="Check balances").click()
+    expect(saved).to_contain_text("Ledger check · incomplete")
+    expect(saved).to_contain_text("Statement totals withheld")
+    reviewer.set_viewport_size({"width":390,"height":820})
+    assert reviewer.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    reviewer.set_viewport_size({"width":1280,"height":820})
+    file.set_input_files([])
+    expect(saved).not_to_contain_text("Ledger check · incomplete")
     saved.locator("[name=tally_status]").select_option("included")
     expect(saved.locator(".voucher")).to_have_count(8)
     saved.get_by_role("searchbox").fill("Components")

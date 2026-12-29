@@ -116,7 +116,7 @@ ROUTES = {
             "/api/findings/{finding_id}/notes",
         ),
         REVIEW: ("/api/reviews/{review_id}/decision",),
-        ALL: ("/api/reports/generate", "/api/financial/analyse"),
+        ALL: ("/api/reports/generate", "/api/financial/analyse", "/api/tally/documents/{doc_id}/trial-balance"),
         ADMIN: (
             "/api/clients",
             "/api/clients/{client_id}/select",

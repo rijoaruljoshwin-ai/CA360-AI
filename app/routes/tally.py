@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from app.accounting import trial_balance
 from app.accounting.tally import MAX_BYTES, VERSION, DayBookError, analyse
 from app.database import db
 from app.routes.clients_docs import _store_upload_safely, verified_original
@@ -112,6 +113,7 @@ async def preview(request: Request):
         **report,
         "client_id": cid,
         "client_name": client["name"],
+        "trial": await run_in_threadpool(trial_balance.movements, report),
         "preview_id": _preview_id(request, client, period, digest),
     }
 
@@ -257,4 +259,43 @@ def read_linked_document(document_id, client_id, conn):
 def inspect(request: Request, doc_id: str):
     (client_id,) = _parameters(request, ("client_id",))
     with db.transaction() as conn:
-        return read_linked_document(doc_id, client_id, conn)
+        report = read_linked_document(doc_id, client_id, conn)
+        return {**report, "trial": trial_balance.movements(report),
+                "trial_columns": trial_balance.COLUMNS}
+
+
+def _compare_trial(doc_id, cid, raw):
+    with db.transaction() as conn:
+        report = read_linked_document(doc_id, cid, conn)
+        doc = db.get_document(doc_id, conn=conn)
+        try:
+            result = trial_balance.compare(report, raw)
+        except trial_balance.BalanceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        evidence = dict(result, client_id=cid, document_id=doc_id, period=report["period"],
+                        review_id=report["review_id"], parser_version=report["version"],
+                        daybook_sha256=doc["file_hash"], controls_sha256=hashlib.sha256(raw).hexdigest())
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        db.add_audit_log(cid, actor(), "Compared trial balance", "READ_ONLY",
+                         f"Trial balance v{trial_balance.VERSION} · {result['status']} · {digest}",
+                         related_record_id=report["review_id"], conn=conn)
+        return dict(evidence, fingerprint=digest)
+
+
+@router.post("/documents/{doc_id}/trial-balance")
+async def compare_trial(request: Request, doc_id: str):
+    (cid,) = _parameters(request, ("client_id",))
+    await run_in_threadpool(_client, cid)
+    if request.headers.getlist("content-type") != ["text/csv"] or "content-encoding" in request.headers:
+        raise HTTPException(415, "Send an uncompressed UTF-8 CSV.")
+    size = int(request.headers.get("content-length", 0))
+    if not 0 < size <= trial_balance.MAX_BYTES:
+        raise HTTPException(413, "Choose a non-empty CSV up to 2 MiB.")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > size:
+            raise HTTPException(400, "Check the CSV length.")
+        raw.extend(chunk)
+    if len(raw) != size:
+        raise HTTPException(400, "Incomplete CSV.")
+    return await run_in_threadpool(_compare_trial, doc_id, cid, bytes(raw))
