@@ -122,6 +122,24 @@ class TenantPilotTests(unittest.TestCase):
         self.assertNotIn("private-marker", log)
         self.assertNotIn("reference.press", self.client("beta-admin").get("/api/security/audit").text)
 
+    def test_transition_research_boundary(self):
+        endpoint = "/api/reference/research"
+        staff = self.client("alpha-staff")
+        body = dict(transition="contractor_tds", credit_date="2026-02-13", payment_date="2026-04-01")
+        with TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as guest:
+            self.assertEqual(guest.post(endpoint, json=body).status_code, 401)
+        result = staff.post(endpoint, json=body)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(result.json()["event"], "2026-02-13")
+        self.assertNotIn("2026-02-13", self.client("alpha-admin").get("/api/security/audit").text)
+        duplicate = b'{"transition":"ims_credit_note","gstr2b_period":"2025-09","gstr2b_period":"2025-10"}'
+        for raw in (duplicate, b"[" * 1010 + b"]" * 1010, b"{}" + b" " * 2048):
+            self.assertEqual(staff.post(endpoint, content=raw, headers={"Content-Type":"application/json"}).status_code, 400)
+        for invalid in ({"question":"override"}, {"source":"https://example.invalid"}, {"period":"2026-27"},
+                        {"transition":[]}, {"payment_date":None}):
+            self.assertEqual(staff.post(endpoint, json={**body, **invalid}).status_code, 400)
+
     def test_research_security_and_scenarios(self):
         endpoint = "/api/reference/research"
         staff = self.client("alpha-staff")

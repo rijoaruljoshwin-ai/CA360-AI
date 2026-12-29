@@ -35,6 +35,8 @@ function clearRows() {
   $("ask").reset();
   $("guidance").replaceChildren();
   $("research").reset();
+  $("transition-check").reset();
+  updateTransition();
   $("research-results").replaceChildren();
   $("cases").replaceChildren();
   reviews = []; findings = [];
@@ -431,6 +433,51 @@ function sourceLink(source) {
   link.rel = "noopener noreferrer";
   return link;
 }
+function renderResearch(panel, result) {
+  panel.append(node("h3", result.mode === "transition" ? "Historical transition reference" :
+    result.mode === "grounded" ? "Source-grounded answer" :
+    result.mode === "research_only" ? "Research leads — not a conclusion" : "No answer"));
+  if (result.basis) panel.append(node("p",result.basis + " · " + result.event + " · FY " + result.period));
+  if (result.answer) panel.append(node("p", result.answer));
+  panel.append(node("p", result.note, "meta"));
+  for (const item of result.evidence) {
+    const card = node("article");
+    const prefix = item.selected === undefined ? "" : item.selected ? "Selected · " : "Other period · ";
+    card.append(node("h3", prefix + item.title));
+    if (!result.answer || item.selected === false) card.append(node("p", item.passage));
+    if (item.effective_note) card.append(node("p", item.effective_note, "meta"));
+    card.append(sourceLink(item.source), node("p", item.source.kind + " · Checked " + item.source.checked, "meta"));
+    panel.append(card);
+  }
+}
+function updateTransition() {
+  const form = $("transition-check");
+  const ims = form.elements.transition.value === "ims_credit_note";
+  $("contractor-dates").hidden = ims;
+  $("ims-period").hidden = !ims;
+  form.elements.credit_date.disabled = ims;
+  form.elements.payment_date.disabled = ims;
+  form.elements.gstr2b_period.disabled = !ims;
+  $("transition-results").replaceChildren();
+}
+$("transition-check").oninput = updateTransition;
+$("transition-check").onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = () => {
+    const {transition_fy, ...dates} = Object.fromEntries(new FormData(form));
+    return {...dates, transition:form.elements.transition.value, period:transition_fy};
+  };
+  run(async () => {
+    const panel = $("transition-results");
+    panel.replaceChildren();
+    const snapshot = values();
+    const result = await api("reference/research",snapshot);
+    if (JSON.stringify(snapshot) !== JSON.stringify(values())) return "Dates changed. Check again.";
+    renderResearch(panel,result);
+    return "Transition check complete.";
+  });
+};
 function researchValues() {
   return Object.fromEntries(new FormData($("research")));
 }
@@ -449,18 +496,7 @@ $("research").onsubmit = event => {
     const current = researchValues();
     current.category = $("research").elements.category.value;
     if (JSON.stringify(current) !== snapshot) return "Search again for the edited question.";
-    panel.append(node("h3", result.mode === "grounded" ? "Source-grounded answer" :
-      result.mode === "research_only" ? "Research leads — not a conclusion" : "No answer"));
-    if (result.answer) panel.append(node("p", result.answer));
-    panel.append(node("p", result.note, "meta"));
-    for (const item of result.evidence) {
-      const card = node("article");
-      card.append(node("h3", item.title));
-      if (!result.answer) card.append(node("p", item.passage));
-      if (item.effective_note) card.append(node("p", item.effective_note, "meta"));
-      card.append(sourceLink(item.source), node("p", item.source.kind + " · Checked " + item.source.checked, "meta"));
-      panel.append(card);
-    }
+    renderResearch(panel, result);
     return "Research complete.";
   });
 };

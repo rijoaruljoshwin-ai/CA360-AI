@@ -321,11 +321,31 @@ const traceDesk = (() => {
       };
       rollResults.append(panel);
     };
+    const controls = data.controls;
+    rollResults.append(node("h4","Purchase coverage at " + controls.as_of),
+      node("p","Uncovered gross " + financialAmount(controls.uncovered) +
+        " · Excess allocations " + financialAmount(controls.excess) +
+        " · " + controls.included + " included · " + controls.excluded + " excluded"),
+      node("p","Only register purchases corroborated by the Day Book with no conflicting links are included. " +
+        "Missing payment evidence leaves gross uncovered. Age runs from the invoice date and does not indicate overdue days.","meta"));
+    showList("Monthly movements",controls.monthly,m=>node("p",
+      m.period + " · Prior uncovered " + financialAmount(m.opening) + " + purchases " + financialAmount(m.gross) +
+      " − applied " + financialAmount(m.applied) + " = uncovered " + financialAmount(m.closing) +
+      " · Excess " + financialAmount(m.excess) + " · Supplier debit " + financialAmount(m.supplier_debit) +
+      " · Bank debit " + financialAmount(m.bank_debit) + " · TDS credit " + financialAmount(m.tds_credit)));
+    showList("Supplier age analysis",controls.suppliers,s=>node("p",
+      s.gstin + " · " + s.included + " included · " + s.excluded + " excluded · Uncovered " + financialAmount(s.uncovered) +
+      " · 0–30 days " + financialAmount(s.age_0_30) + " · 31–60 days " + financialAmount(s.age_31_60) +
+      " · 61+ days " + financialAmount(s.age_61_plus) + " · Excess " + financialAmount(s.excess)));
     showList("Invoice evidence",data.items,item=>{
       const section = node("details",null,"bank-case");
       section.append(node("summary",item.invoice + " · " + item.gstin + " · " + words(item.status)));
       section.ontoggle = () => {
         if (!section.open || section.childElementCount > 1) return;
+        const c = item.control;
+        section.append(node("p",c ? c.age_days + " days since invoice · Uncovered " + financialAmount(c.uncovered) +
+          " · Excess " + financialAmount(c.excess) + (c.has_payment_evidence ? "" : " · No payment evidence") :
+          "Excluded from purchase coverage."));
         section.append(node("p","Supplier allocations " + financialAmount(item.supplier_allocated) +
           " · Gross less allocations " + financialAmount(item.gross_less_allocated) +
           " · GST difference " + financialAmount(item.tax_difference)));

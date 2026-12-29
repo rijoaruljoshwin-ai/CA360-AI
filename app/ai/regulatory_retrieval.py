@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from decimal import Decimal
 
+from app.ai.regulatory_transitions import references
 from app.ai.gst_reference import TOPICS, answer, normalize
 
 _STOP = set("""a an and are as at be by can could do does for from had has have how i in
@@ -75,7 +76,7 @@ def rank(question, category=None):
         score = sum(
             math.log(1 + (len(_DOCS) - _DF[w] + 0.5) / (_DF[w] + 0.5))
             * doc[w] * 2.2 / (doc[w] + 1.2 * (0.25 + 0.75 * doc.total() / _AVG))
-            for w in overlap
+            for w in sorted(overlap)
         )
         results.append((score, key))
     return [key for _, key in sorted(results, key=lambda item:(-item[0],item[1]))[:3]]
@@ -93,6 +94,19 @@ def research(question, period=None, category=None):
     if _PRIVATE.search(question):
         return {**base, "mode":"private_input",
                 "note":"Remove identifiers, links, credentials and contact details before searching."}
+    words = set(tokens(question))
+    topics = []
+    if "ims" in words and "credit" in words and words.intersection({"note", "notes"}):
+        topics.append("ims_credit_note")
+    if "tds" in words and words.intersection({"contractor", "contractors"}):
+        topics.append("contractor_tds")
+    if topics:
+        leads = [e for topic in topics for e in references(topic)
+                 if not category or e["category"] == category]
+        if not leads:
+            return base
+        return {**base, "mode":"research_only", "evidence":leads,
+                "note":"Historical guidance differs by period. Use the transition check with explicit dates for the applicable reference."}
     # Never pass arbitrary source text or this question to any external model.
     keys = rank(question, category)
     direct = answer(question)

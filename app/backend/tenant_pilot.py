@@ -23,6 +23,7 @@ from starlette.routing import compile_path
 from app.ai.gst_reference import answer as gst_answer
 from app.ai.gst_reference import catalog
 from app.ai.pib_notices import PressFeed
+from app.ai.regulatory_transitions import check_transition
 from app.ai.regulatory_retrieval import research, scenarios
 from app.ai.tax_notices import NoticeFeed
 from app.backend.main import app as legacy
@@ -150,6 +151,13 @@ def response(status, message):
     )
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate research field.")
+    return fields
+
+
 def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
     data_dir = Path(data_dir)
     prepare_installation(data_dir, file_key)
@@ -274,11 +282,22 @@ def create_pilot(data_dir=DEFAULT, port=PORT, *, file_key: bytes):
             if path == "/api/reference/research" and method == "POST":
                 if size > 2048 or request.headers.get("content-type") != "application/json":
                     return response(400, "Expected a short JSON research query.")
-                payload = await request.json()
-                if not isinstance(payload, dict) or "question" not in payload or set(payload) - {"question", "period", "category"}:
-                    return response(400, "Provide only question, optional period and category.")
+                raw = await request.body()
+                if len(raw) != size:
+                    return response(400, "Invalid research query length.")
                 try:
-                    reply = research(payload["question"], payload.get("period"), payload.get("category"))
+                    payload = json.loads(raw, object_pairs_hook=_unique_fields)
+                except (ValueError, RecursionError):
+                    return response(400, "Use a JSON object with unique research fields.")
+                if not isinstance(payload, dict):
+                    return response(400, "Expected a research query.")
+                try:
+                    if "transition" in payload:
+                        reply = check_transition(payload)
+                    elif "question" in payload and set(payload) <= {"question", "period", "category"}:
+                        reply = research(payload["question"], payload.get("period"), payload.get("category"))
+                    else:
+                        return response(400, "Provide only question, optional period and category.")
                 except ValueError as exc:
                     return response(400, str(exc))
                 await run_in_threadpool(store.audit, actor, "reference.research", reply["mode"], secrets.token_hex(12))

@@ -62,6 +62,11 @@ def main():
                         expect(result).to_contain_text("Supplier debit ₹20,800.00")
                         expect(result).to_contain_text("Bank debit ₹20,600.00")
                         expect(result).to_contain_text("TDS credit ₹200.00")
+                        expect(result).to_contain_text("Uncovered gross ₹12,240.00")
+                        result.get_by_text("Monthly movements (2)",exact=True).click()
+                        expect(result).to_contain_text("Prior uncovered ₹20,240.00")
+                        result.get_by_text("Supplier age analysis (1)",exact=True).click()
+                        expect(result).to_contain_text("31–60 days ₹440.00")
                         result.get_by_text("Invoice evidence (3)",exact=True).click()
                         bill=result.locator(".bank-case").filter(has_text="INV-002")
                         bill.locator("summary").focus()
@@ -74,6 +79,8 @@ def main():
                         with download.value.path().open(encoding="utf-8-sig") as stream:
                             rows=list(csv.DictReader(stream))
                         assert [r["bank_signed_inr"] for r in rows if r["record"]=="bank"]==["-1000.00","-19600.00"]
+                        assert [r["uncovered_inr"] for r in rows if r["record"]=="monthly_control"]==["20240.00","12240.00"]
+                        assert [r["age_31_60_inr"] for r in rows if r["record"]=="supplier_age"]==["440.00"]
                         page.locator("#rollforward-pairs select").first.select_option("")
                         expect(result).to_be_empty()
                         page.locator("#refresh").click()

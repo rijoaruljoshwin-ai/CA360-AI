@@ -5,10 +5,10 @@ No opening liability, tax entitlement, credit note or advance is inferred.
 """
 from collections import Counter, defaultdict
 
-from app.accounting import bank, bank_periods, invoice_trace as trace, tally
+from app.accounting import bank, bank_periods, invoice_trace as trace, supplier_controls, tally
 from app.accounting.financial_intelligence import money
 
-VERSION = 1
+VERSION = 2
 MAX_LINKS = 24000
 
 
@@ -180,6 +180,7 @@ def compare(sources, window):
         "from": window["months"][0]["period"], "through": window["months"][-1]["period"],
         "ledger": window["ledger"], "items": items,
         "counts": dict(Counter(item["status"] for item in items)),
+        "controls": supplier_controls.analyse(items, accepted, [m["period"] for m in window["months"]]),
         "payments": accepted, "unlinked": unlinked, "adjustments": adjustments,
         "totals": {key: money(value) for key, value in totals.items()},
         "unassigned_adjustments": len(global_checks),

@@ -60,6 +60,21 @@
 <label>Category<select name="category"><option value="">All categories</option><option>GST</option><option>Income tax</option><option>Company law</option><option>Accounting</option><option>Auditing</option></select></label>
 </div><button>Search official references</button></form>
 <div id="research-results" aria-live="polite"></div>
+<h3>Check a regulatory transition</h3>
+<p class="meta">Use synthetic dates only. These historical checks do not determine tax amounts or eligibility.</p>
+<form id="transition-check">
+<label>Transition<select name="transition">
+<option value="contractor_tds">Contractor TDS · earlier credit or payment</option>
+<option value="ims_credit_note">IMS · original credit note, monthly recipient</option>
+</select></label>
+<div class="row" id="contractor-dates">
+<label>Credit date<input name="credit_date" type="date" required></label>
+<label>Payment date<input name="payment_date" type="date" required></label>
+</div>
+<label id="ims-period" hidden>Applicable GSTR-2B period (YYYY-MM)<input name="gstr2b_period" type="month" required disabled></label>
+<label>Expected financial year (optional)<input name="transition_fy" maxlength="7" pattern="20[0-9]{2}-[0-9]{2}" placeholder="2026-27"></label>
+<button>Check transition</button></form>
+<div id="transition-results" aria-live="polite"></div>
 </details>
 <details id="practice">
 <summary>Practice cases · Synthetic accounting workflows</summary>

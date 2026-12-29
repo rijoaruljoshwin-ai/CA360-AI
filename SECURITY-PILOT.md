@@ -389,3 +389,19 @@ python -m pytest -q tests/test_financial_intelligence.py tests/test_financial_pi
 ```
 
 The tests include exact integer-paise arithmetic, distinct zero/missing/invalid handling, signed returns, source identity and read-only operation, TDS event transition cases, cross-firm/client boundaries, session revocation, bounded inputs, a 10,000-row check and a seeded independent Decimal oracle. They do not measure language model accuracy or verify tax compliance. Generic bank statement, mixed currency, raw Excel and Tally journal mappings are separate future integration work.
+
+## Supplier coverage and regulatory transition checks
+
+On the authenticated pilot, open the invoice trace and compare supplier allocations for an approved continuous range. Version 2 recomputes the evidence fingerprint including the new controls. Refresh any earlier comparison before exporting it.
+
+- Purchase coverage considers only unique register bills with a supported purchase voucher of matching date and gross, without conflicting links. GSTR-2B discrepancies remain separate review findings. Unallocated transactions and adjustments require review. Missing payment evidence leaves the selected gross uncovered. This does not establish actual unpaid balances.
+- Each payment must reconcile independently. The supplier debit equals statement debits plus recorded withholding, and equals its declared bill shares. Each statement row and each share can be used once in its month. The control applies a share only up to the remaining gross on that bill and records the excess separately. It never allocates the cash or TDS portion of a batch to individual bills.
+- Monthly opening uncovered starts at zero for the chosen purchase cohort. Closing uncovered equals prior uncovered plus included purchases less applied shares. Month-end age bands use calendar days since invoice date through the last day of the final month. They do not measure delinquency. All calculations use integer paise.
+- In the synthetic November and December example, closing uncovered moves from ₹20,240 to ₹12,240. The latter includes ₹11,800 without payment evidence and ₹440 with partial evidence. CSV coverage, monthly, supplier and bill rows summarize the same evidence at different levels. Keep them separate when aggregating exports.
+
+In Regulatory research, use **Check a regulatory transition** with synthetic inputs. Free text produces leads for these topics. Only exact structured dates select a historical reference. The endpoint accepts one transition per request, rejects duplicate keys, checks the optional expected financial year and logs only the outcome with an opaque request ID. No live legal update service runs here.
+
+- Contractor TDS requires both credit and payment dates and assumes a transaction subject to the earlier-event rule. Coverage for that event runs from 1 April 2025 to 29 December 2026. See [Income Tax Department TDS compliance FAQs 1–5](https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance).
+- Original IMS credit notes for monthly recipients require the applicable GSTR-2B month. Coverage runs from November 2024 to November 2026. Compare [October 2024 FAQ 10](https://tutorial.gst.gov.in/downloads/news/additional_faqs_ims_17_10_2024.pdf#page=2) with [October 2025 FAQs 1–4](https://tutorial.gst.gov.in/downloads/news/creative_faq_on_gstr9_for_24_25_dt_15_oct_25_v6_final.pdf#page=2). Check current status, amendments, deadlines and eligibility independently.
+
+Coverage limits define the curated examples only. Refresh source checks, date intervals and boundary fixtures together. Run the focused tests with `python -m pytest -q tests/test_supplier_controls.py tests/test_supplier_rollforward*.py tests/test_regulatory_transitions.py tests/test_tenant_pilot.py`. Browser exercises are `python -m tests.supplier_rollforward_browser` and `python -m tests.pilot_browser`.

@@ -506,7 +506,10 @@ def _rollforward_csv(data, digest):
     fields = ("record", "period", "source", "source_id", "sha256", "daybook_row",
               "statement_row", "source_row", "voucher", "transaction", "gstin", "invoice", "position",
               "source_gross_inr", "source_tax_inr", "supplier_debit_inr", "bank_signed_inr", "tds_credit_inr", "declared_inr",
-              "supplier_allocated_inr", "gross_less_allocated_inr", "tax_difference_inr", "status", "reason")
+              "supplier_allocated_inr", "gross_less_allocated_inr", "tax_difference_inr", "status", "reason",
+              "as_of", "included", "excluded", "age_days", "opening_uncovered_inr", "matched_gross_inr",
+              "applied_inr", "uncovered_inr", "excess_inr", "age_0_30_inr", "age_31_60_inr",
+              "age_61_plus_inr", "month_bank_debit_inr", "month_tds_credit_inr", "month_supplier_debit_inr")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(dict(record="comparison", sha256=digest, status="REVIEW_ONLY",
@@ -517,7 +520,27 @@ def _rollforward_csv(data, digest):
         for kind in ("register", "gstr2b", "daybook", "statement"):
             writer.writerow(dict(record="source", period=source["period"], source=kind,
                                  source_id=bank._cell(source[kind]["id"]), sha256=source[kind]["sha256"]))
+    controls = data["controls"]
+    writer.writerow(dict(record="coverage", as_of=controls["as_of"], included=controls["included"],
+                         excluded=controls["excluded"], uncovered_inr=controls["uncovered"],
+                         excess_inr=controls["excess"], status="REVIEW_ONLY",
+                         reason="Selected purchases only. Age from invoice date, not overdue days. Summaries overlap detail."))
+    for m in controls["monthly"]:
+        writer.writerow(dict(record="monthly_control", period=m["period"], opening_uncovered_inr=m["opening"],
+                             matched_gross_inr=m["gross"], applied_inr=m["applied"], uncovered_inr=m["closing"],
+                             excess_inr=m["excess"], month_bank_debit_inr=m["bank_debit"],
+                             month_tds_credit_inr=m["tds_credit"], month_supplier_debit_inr=m["supplier_debit"]))
+    for r in controls["suppliers"]:
+        writer.writerow(dict(record="supplier_age", gstin=bank._cell(r["gstin"]), as_of=controls["as_of"],
+                             included=r["included"], excluded=r["excluded"], matched_gross_inr=r["gross"],
+                             uncovered_inr=r["uncovered"], excess_inr=r["excess"], age_0_30_inr=r["age_0_30"],
+                             age_31_60_inr=r["age_31_60"], age_61_plus_inr=r["age_61_plus"]))
     for item in data["items"]:
+        c = item["control"] or {}
+        writer.writerow(dict(record="bill_control", gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]),
+                             as_of=controls["as_of"], age_days=c.get("age_days"), uncovered_inr=c.get("uncovered"),
+                             excess_inr=c.get("excess"), status="excluded" if not c else
+                             "allocated" if c["has_payment_evidence"] else "no_payment_evidence"))
         writer.writerow(dict(record="invoice", gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]),
                              supplier_allocated_inr=item["supplier_allocated"], gross_less_allocated_inr=item["gross_less_allocated"],
                              tax_difference_inr=item["tax_difference"], status=item["status"], reason=" ".join(item["issues"])))
