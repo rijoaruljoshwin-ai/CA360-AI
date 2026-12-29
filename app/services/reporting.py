@@ -8,6 +8,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from app.security.scope import directory, workspace
+from app.security.file_vault import write_file
 from typing import Any, Dict, Optional
 
 from app.database import db
@@ -46,27 +48,27 @@ def build_report_payload(client_id: str, report_type: str, period: Optional[str]
         raise ValueError("Client not found")
     target_period = period or client["financial_period"]
     # Legacy demo records use abbreviated months, newer imports use YYYY-MM.
-    periods = {target_period}
-    for pattern in ("%Y-%m", "%b %Y", "%B %Y"):
-        try:
-            month = datetime.strptime(target_period, pattern)
-            periods.update(month.strftime(fmt) for fmt in ("%Y-%m", "%b %Y", "%B %Y"))
-            break
-        except ValueError:
-            continue
-    docs = [d for d in db.list_documents(client_id=client_id) if d.get("period") in periods]
+    periods = db._document_period_aliases(target_period)
+    docs = db.list_documents(client_id=client_id,period=target_period)
     recs = db.list_reconciliation_runs(client_id=client_id, period=target_period)
     latest_rec = recs[0] if recs else None
     findings = db.list_findings(client_id=client_id, period=target_period)
     missing_summary = db.get_missing_documents_summary(client_id, period=target_period)
     tasks = db.list_tasks(client_id=client_id)
-    reviews = [r for r in db.list_reviews(client_id=client_id) if r.get("period") in periods]
+    with db.transaction() as conn:
+        conn.execute("BEGIN")
+        reviews = [r for r in db.list_reviews(client_id=client_id,conn=conn) if db._norm_period(r.get("period")) in periods]
+        if workspace() is not None:
+            authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
+            for review in reviews:
+                review["submitted_by"] = authors.get(review["id"])
+                review["decisions"] = db.list_review_decisions(review["id"],conn=conn)
     # Reconciliation actions live in approval_queue, separate from reviews.
     # Only include actions whose evidence points to this client and period.
     approvals = []
     for item in db.list_approvals(client_id=client_id):
         run_id, sep, month = (item.get("evidence_ref") or "").partition(" • ")
-        if not sep or month not in periods or not run_id:
+        if not sep or db._norm_period(month) not in periods or not run_id:
             continue
         approvals.append(item)
         reviews.append({
@@ -128,18 +130,28 @@ def build_report_payload(client_id: str, report_type: str, period: Optional[str]
     }
 
 
+def _spreadsheet_cell(value):
+    """Treat imported strings as text while keeping numeric values numeric."""
+    if isinstance(value, str) and value.lstrip().lstrip("\ufeff").lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def render_report_csv(payload: Dict[str, Any]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["CA360 AI Report", payload["report_type"], payload["client"]["name"], payload["period"], payload["generated_at"]])
-    writer.writerow([])
+    def write(row):
+        writer.writerow([_spreadsheet_cell(cell) for cell in row])
+
+    write(["CA360 AI Report", payload["report_type"], payload["client"]["name"], payload["period"], payload["generated_at"]])
+    write([])
 
     data = payload["data"]
     rtype = payload["report_type"]
     if rtype == "GST_RECONCILIATION":
-        writer.writerow(["Invoice ID", "Supplier", "Books (INR)", "GSTR-2B (INR)", "Difference (INR)", "Status", "Severity"])
+        write(["Invoice ID", "Supplier", "Books (INR)", "GSTR-2B (INR)", "Difference (INR)", "Status", "Severity"])
         for row in data.get("rows", []):
-            writer.writerow(
+            write(
                 [
                     row.get("invoice_no"),
                     row.get("supplier"),
@@ -151,27 +163,34 @@ def render_report_csv(payload: Dict[str, Any]) -> bytes:
                 ]
             )
     elif rtype == "MISSING_DOCUMENTS":
-        writer.writerow(["Missing Document"])
+        write(["Missing Document"])
         for doc in data.get("missing_documents", []):
-            writer.writerow([doc])
+            write([doc])
     elif rtype == "VERIFICATION_FINDINGS":
-        writer.writerow(["Finding ID", "Category", "Severity", "Invoice ID", "Explanation", "Original Value", "Compared Value", "Review Status"])
+        write(["Finding ID", "Category", "Severity", "Invoice ID", "Explanation", "Original Value", "Compared Value", "Review Status"])
         for f in data.get("findings", []):
-            writer.writerow([f["finding_id"], f["category"], f["severity"], f["invoice_id"], f["explanation"], f["original_value"], f["compared_value"], f["review_status"]])
+            write([f["finding_id"], f["category"], f["severity"], f["invoice_id"], f["explanation"], f["original_value"], f["compared_value"], f["review_status"]])
     elif rtype == "PENDING_TASKS":
-        writer.writerow(["Task ID", "Title", "Priority", "Status", "Assignee", "Due Date"])
+        write(["Task ID", "Title", "Priority", "Status", "Assignee", "Due Date"])
         for t in data.get("tasks", []):
-            writer.writerow([t["id"], t["title"], t["priority"], t["status"], t["assignee"], t["due_date"]])
+            write([t["id"], t["title"], t["priority"], t["status"], t["assignee"], t["due_date"]])
     elif rtype == "REVIEW_SUMMARY":
-        writer.writerow(["Review ID", "Category", "Status", "Reviewer Comment", "Proposed Action", "Updated At"])
+        write(["Review ID", "Category", "Status", "Reviewer Comment", "Proposed Action", "Updated At"])
         for rev in data.get("reviews", []):
-            writer.writerow([rev["id"], rev["category"], rev["status"], rev["reviewer_comment"], rev["proposed_action"], rev["updated_at"]])
+            write([rev["id"], rev["category"], rev["status"], rev["reviewer_comment"], rev["proposed_action"], rev["updated_at"]])
+        if any("decisions" in item for item in data.get("reviews", [])):
+            write([])
+            write(["Review ID","Finding ID","Submitted by","Decision","Reviewer","Decision time (UTC)","Note"])
+            for item in data["reviews"]:
+                for decision in reversed(item.get("decisions", [])):
+                    write([item["id"],item.get("finding_id"),item.get("submitted_by"),
+                           decision["action"],decision["reviewer"],decision["created_at"],decision["comment"]])
     else:
-        writer.writerow(["Readiness Score", "Status", "Missing Documents Count"])
-        writer.writerow([data.get("readiness_score"), data.get("status"), len(data.get("missing_documents", []))])
+        write(["Readiness Score", "Status", "Missing Documents Count"])
+        write([data.get("readiness_score"), data.get("status"), len(data.get("missing_documents", []))])
 
-    writer.writerow([])
-    writer.writerow([REPORT_FOOTER])
+    write([])
+    write([REPORT_FOOTER])
     return buf.getvalue().encode("utf-8")
 
 
@@ -280,17 +299,18 @@ def generate_and_store_report(
         raise ValueError("format must be JSON, CSV, or PDF")
 
     payload = build_report_payload(client_id, report_type=report_type, period=period)
-    report_id = f"rep-{uuid.uuid4().hex[:8]}"
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    report_id = f"rep-{uuid.uuid4().hex}"
+    reports_dir = directory("reports", REPORTS_DIR)
+    reports_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     file_path: Optional[str] = None
     if fmt_u == "CSV":
-        out_path = REPORTS_DIR / f"{report_id}.csv"
-        out_path.write_bytes(render_report_csv(payload))
+        out_path = reports_dir / f"{report_id}.csv"
+        write_file(out_path, "reports", render_report_csv(payload))
         file_path = str(out_path)
     elif fmt_u == "PDF":
-        out_path = REPORTS_DIR / f"{report_id}.pdf"
-        out_path.write_bytes(render_report_pdf(payload))
+        out_path = reports_dir / f"{report_id}.pdf"
+        write_file(out_path, "reports", render_report_pdf(payload))
         file_path = str(out_path)
 
     rec = db.save_report_record(

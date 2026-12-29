@@ -1,4 +1,5 @@
 {
+  "ignoreCommand": "subject=$(git log -1 --format=%s) || exit 0; test \"$subject\" = 'Integrate CA360 workspaces and reviewed accounting controls [local-preview-736408c]'",
   "functions": {
     "api/index.py": {"includeFiles": "{app,ai-service,sample_data}/**/*", "maxDuration": 60}
   },

@@ -1,0 +1,4 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs,running_balance,bank_opening,bank_closing,books_opening,books_closing
+DEC-01,2026-12-02,Practice bank,INR,500.00,,C-01,13114.60,13614.60,13114.60,13600.00,8200.00
+DEC-02,2026-12-10,Practice bank,INR,1000.00,,PV-210,12114.60,,,,
+DEC-03,2026-12-27,Practice bank,INR,,1000.00,R-221,13114.60,,,,

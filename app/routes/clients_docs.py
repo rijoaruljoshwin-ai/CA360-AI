@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from pathlib import Path
+from app.security.scope import actor, directory, file_within, workspace
+from app.security.file_vault import read_file, write_file
+from app.routes.tax_period import financial_year as period_year
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_max_upload_bytes
 from app.database import db
+from app.security.assignments import require_client, require_record, restricted, visible
 from app.documents.classifier import classify_document
 from app.documents.extractor import ALLOWED_EXTENSIONS, extract_document_data
 from app.documents.validator import validate_document
@@ -93,10 +100,13 @@ def validate_upload_basics(filename: Optional[str], content: bytes, allowed_exts
 def _store_upload_safely(client_id: str, doc_id: str, safe_name: str, content: bytes) -> str:
     clean_cid = re.sub(r"[^A-Za-z0-9_\-]", "_", client_id)
     clean_name = re.sub(r"[^A-Za-z0-9._\-]", "_", safe_name)
-    client_dir = UPLOADS_DIR / clean_cid
+    client_dir = directory("uploads", UPLOADS_DIR) / clean_cid
     client_dir.mkdir(parents=True, exist_ok=True)
     target = client_dir / f"{doc_id}_{clean_name}"
-    target.write_bytes(content)
+    try:
+        write_file(target, "uploads", content)
+    except OSError as exc:
+        raise HTTPException(503, "Document storage unavailable.") from exc
     return str(target)
 
 
@@ -118,9 +128,10 @@ def _canonical_doc_status(extracted: Dict[str, Any], validation: Dict[str, Any],
 @router.get("/api/clients")
 def get_clients(q: Optional[str] = None, status: Optional[str] = None, include_archived: bool = False):
     db.ensure_initialized()
+    active = db.get_active_client_id()
     return {
-        "clients": db.list_clients(q=q, status=status, include_archived=include_archived),
-        "active_client_id": db.get_active_client_id(),
+        "clients": [c for c in db.list_clients(q=q, status=status, include_archived=include_archived) if visible(c["id"])],
+        "active_client_id": active if visible(active) else None,
     }
 
 
@@ -150,6 +161,7 @@ def create_client_route(body: ClientCreateRequest):
 @router.get("/clients/{client_id}")
 @router.get("/api/clients/{client_id}")
 def get_client_detail(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     client = db.get_client(client_id)
     if not client:
@@ -161,7 +173,7 @@ def get_client_detail(client_id: str, period: Optional[str] = None):
         "reconciliations": db.list_reconciliation_runs(client_id, period=period),
         "approvals": db.list_approvals(client_id),
         "tasks": db.list_tasks(client_id),
-        "audit_logs": db.list_audit_logs(client_id, limit=20),
+        "audit_logs": [] if restricted() else db.list_audit_logs(client_id, limit=20),
         "missing_documents": db.get_missing_documents_summary(client_id, period=target_period),
     }
 
@@ -222,18 +234,59 @@ def select_active_client(client_id: str):
 
 @router.get("/documents")
 @router.get("/api/documents")
-def get_documents(client_id: Optional[str] = None, period: Optional[str] = None):
+def get_documents(client_id: Optional[str] = None, period: Optional[str] = None, metadata_only: bool = False):
+    require_client(client_id)
     db.ensure_initialized()
-    return {"documents": db.list_documents(client_id=client_id, period=period)}
+    docs = db.list_documents(client_id=client_id, period=period)
+    if metadata_only:
+        docs = [
+            {
+                **{key: doc[key] for key in ("id", "client_id", "filename", "period", "status")},
+                "original_registered": bool(doc.get("storage_path")),
+            }
+            for doc in docs
+        ]
+    return {"documents": docs}
 
 
 @router.get("/api/documents/{doc_id}")
 def get_document_detail(doc_id: str):
+    require_record(db.get_document,doc_id)
     db.ensure_initialized()
     doc = db.get_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     return {"document": doc, "invoices": db.list_invoices_for_document(doc_id)}
+
+
+def verified_original(doc: Dict[str, Any], *, missing_status: int = 503) -> bytes:
+    path = Path(doc.get("storage_path") or "")
+    if not file_within(path, "uploads") or not path.is_file():
+        raise HTTPException(missing_status, "Original file unavailable.")
+    try:
+        content = read_file(path, "uploads")
+    except OSError as exc:
+        raise HTTPException(503, "Stored original unavailable. Check recovery.") from exc
+    if hashlib.sha256(content).hexdigest() != doc["file_hash"]:
+        raise HTTPException(503, "Original file failed verification.")
+    return content
+
+
+@router.get("/api/documents/{doc_id}/download")
+def download_original_document(doc_id: str):
+    # This original-file endpoint is exclusive to the authenticated pilot.
+    if workspace() is None:
+        raise HTTPException(404, "Document unavailable.")
+    require_record(db.get_document, doc_id)
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(404, "Original file unavailable.")
+    content = verified_original(doc, missing_status=404)
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(doc["filename"], safe="")},
+    )
 
 
 @router.delete("/api/documents/{doc_id}")
@@ -243,6 +296,14 @@ def delete_document_route(doc_id: str):
         doc = db.get_document(doc_id, conn=conn)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
+        if actor() and conn.execute(
+            "SELECT 1 FROM tally_imports WHERE document_id=?", (doc_id,)
+        ).fetchone():
+            raise HTTPException(409, "The Day Book is linked to review evidence and must be retained.")
+        if actor() and conn.execute(
+            "SELECT 1 FROM bank_runs WHERE statement_id=?", (doc_id,)
+        ).fetchone():
+            raise HTTPException(409, "The statement is retained as reconciliation evidence.")
         db.delete_document(doc_id, conn=conn)
         db.recompute_client_status(doc["client_id"], period=doc["period"], conn=conn)
         db.add_audit_log(
@@ -254,12 +315,15 @@ def delete_document_route(doc_id: str):
             conn=conn,
         )
     if doc.get("storage_path"):
-        Path(doc["storage_path"]).unlink(missing_ok=True)
+        path = Path(doc["storage_path"])
+        if file_within(path, "uploads"):
+            path.unlink(missing_ok=True)
     return {"deleted": True, "document_id": doc_id}
 
 
 @router.get("/api/clients/{client_id}/missing-documents")
 def get_client_missing_documents(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     if not db.get_client(client_id):
         raise HTTPException(status_code=404, detail="Client not found")
@@ -274,12 +338,20 @@ async def upload_and_check_document(
     client_id: str = Form("c1"),
     expected_period: Optional[str] = Form(None),
     period: Optional[str] = Form(None),
-    financial_year: str = Form("2026-27"),
+    financial_year: Optional[str] = Form(None),
     document_category: Optional[str] = Form(None),
     file: UploadFile = File(...),
 ):
+    require_client(client_id)
     db.ensure_initialized()
     resolved_period = (period or expected_period or "Nov 2026").strip()
+    if actor():
+        derived = period_year(resolved_period)
+        if financial_year and financial_year != derived:
+            raise HTTPException(400,"Financial year does not match the tax period.")
+        financial_year = derived
+    else:
+        financial_year = financial_year or "2026-27"
     content = await file.read()
     filename = validate_upload_basics(file.filename, content, ALLOWED_EXTENSIONS)
 
@@ -302,6 +374,8 @@ async def upload_and_check_document(
         canonical_status = _canonical_doc_status(extracted, validation, is_dup=dup_doc is not None)
 
         if dup_doc:
+            if workspace() is not None:
+                verified_original(dup_doc)
             doc_record = {
                 **dup_doc,
                 "flags": validation["flags"],
@@ -309,7 +383,7 @@ async def upload_and_check_document(
                 "canonical_status": canonical_status,
             }
         else:
-            doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+            doc_id = f"doc-{uuid.uuid4().hex}"
             storage_path = _store_upload_safely(client_id, doc_id, filename, content)
             doc_record = db.save_document(
                 {

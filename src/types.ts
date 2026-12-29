@@ -1,3 +1,5 @@
+import type { ReviewData } from '@/lib/reviewData';
+
 export type DocStatus =
   | 'Received'
   | 'Parsed'
@@ -102,6 +104,8 @@ export interface ReconException {
 }
 
 export interface ReconResult {
+  runId?: string;
+  reviewData?: ReviewData;
   clientId: string;
   period: string;
   ranAt: string;

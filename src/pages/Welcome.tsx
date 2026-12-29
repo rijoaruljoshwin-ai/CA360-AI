@@ -27,7 +27,7 @@ export default function Welcome() {
           <span className="h-2 w-2 rounded-full bg-emerald-500" />
           DEMO ENVIRONMENT · SYNTHETIC DATA
         </div>
-        <a href="https://github.com/gokuloff44tech-oss/CA360-AI" target="_blank" rel="noreferrer" className="text-xs font-semibold text-slate-500 transition hover:text-blue-700">
+        <a href="https://github.com/rijoaruljoshwin-ai/CA360-AI" target="_blank" rel="noreferrer" className="text-xs font-semibold text-slate-500 transition hover:text-blue-700">
           Project repository ↗
         </a>
       </header>
@@ -94,7 +94,7 @@ export default function Welcome() {
               <a href="/app/gst?sample=1" className="mt-6 flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#1e4fd6] px-5 text-[13px] font-bold text-white hover:bg-[#1945c1]">
                 Open interactive GST demo <ArrowRight size={17} />
               </a>
-              <a href={API_BASE || import.meta.env.DEV ? '/app?sample=0' : '/api/team'} className="mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-[12px] font-bold text-slate-700 hover:bg-blue-50">
+              <a href={API_BASE || import.meta.env.DEV || ['127.0.0.1', 'localhost', 'ca360.localhost'].includes(window.location.hostname) ? '/app?sample=0' : '/api/team'} className="mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-[12px] font-bold text-slate-700 hover:bg-blue-50">
                 <Workflow size={16} /> Open team workspace
               </a>
               <div className="mt-7 flex items-start gap-2.5 rounded-xl border border-amber-100 bg-amber-50/70 p-3.5">

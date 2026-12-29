@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_database_url
 from app.database.orm import Base
+from app.security.scope import actor, workspace
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = BASE_DIR / "ca360.db"
@@ -25,6 +26,9 @@ LEGAL_SOURCES_PATH = BASE_DIR / "sample_data" / "legal_sources.json"
 
 def get_db_path() -> Path:
     """Resolve SQLite path dynamically from DATABASE_URL or default ca360.db."""
+    root = workspace()
+    if root is not None:
+        return root / "workspace.sqlite3"
     db_url = get_database_url()
     if db_url.startswith("sqlite:///"):
         raw = db_url.replace("sqlite:///", "", 1)
@@ -35,6 +39,8 @@ def get_db_path() -> Path:
 
 def get_sqlalchemy_url() -> str:
     """Return SQLAlchemy connection URL (SQLite default, PostgreSQL-compatible)."""
+    if workspace() is not None:
+        return f"sqlite:///{get_db_path().as_posix()}"
     db_url = get_database_url()
     if not db_url:
         return f"sqlite:///{get_db_path().as_posix()}"
@@ -1204,8 +1210,9 @@ def list_reconciliation_runs(
             clauses.append("client_id = ?")
             params.append(client_id)
         if period:
-            clauses.append("LOWER(TRIM(period)) = ?")
-            params.append(_norm_period(period))
+            aliases = _document_period_aliases(period)
+            clauses.append(f"LOWER(TRIM(period)) IN ({','.join('?' for _ in aliases)})")
+            params.extend(aliases)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = c.execute(f"SELECT * FROM reconciliation_runs {where} ORDER BY created_at DESC, rowid DESC", params).fetchall()
         return [_row_to_recon(r) for r in rows]
@@ -1285,8 +1292,9 @@ def list_findings(
             clauses.append("client_id = ?")
             params.append(client_id)
         if period:
-            clauses.append("LOWER(TRIM(period)) = ?")
-            params.append(_norm_period(period))
+            aliases = _document_period_aliases(period)
+            clauses.append(f"LOWER(TRIM(period)) IN ({','.join('?' for _ in aliases)})")
+            params.extend(aliases)
         if run_id:
             clauses.append("reconciliation_run_id = ?")
             params.append(run_id)
@@ -1680,6 +1688,7 @@ def add_audit_log(
     related_record_id: str = "",
     conn: Optional[sqlite3.Connection] = None,
 ) -> None:
+    agent_name = actor() or agent_name
     ts = now_str()
     with _use_conn(conn) as c:
         c.execute(
@@ -2181,3 +2190,924 @@ def get_jarvis_live_stats(conn: Optional[sqlite3.Connection] = None) -> Dict[str
             "server_time_ist": now_ist,
             "server_date": today_iso,
         }
+
+
+# --- AI Call Automation Queue & Training Feedback Loop ---
+
+
+def _row_to_call_item(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        ev_ids = json.loads(row["evidence_ids_json"] or "[]")
+    except Exception:
+        ev_ids = []
+    return {
+        "id": row["id"],
+        "client_id": row["client_id"],
+        "period": row["period"],
+        "contact_name": row["contact_name"],
+        "phone_number": row["phone_number"],
+        "purpose": row["purpose"],
+        "language": row["language"],
+        "script_en": row["script_en"],
+        "script_ta": row["script_ta"],
+        "evidence_ids": ev_ids if isinstance(ev_ids, list) else [],
+        "status": row["status"],
+        "provider_status": row["provider_status"],
+        "approved_by": row["approved_by"],
+        "approved_at": row["approved_at"],
+        "reviewer_note": row["reviewer_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_call_queue_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Queue a CA-approval-gated outbound call script (never auto-dials without approval)."""
+    cid = data.get("id") or f"CALL-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_call_queue (
+                id, client_id, period, contact_name, phone_number, purpose, language,
+                script_en, script_ta, evidence_ids_json, status, provider_status,
+                approved_by, approved_at, reviewer_note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+            """,
+            (
+                cid,
+                data["client_id"],
+                data["period"],
+                (data.get("contact_name") or "").strip(),
+                (data.get("phone_number") or "").strip(),
+                (data.get("purpose") or "GST_DISCREPANCY_FOLLOWUP").strip(),
+                (data.get("language") or "en").strip().lower(),
+                data["script_en"],
+                data.get("script_ta") or "",
+                json.dumps(data.get("evidence_ids") or []),
+                "PENDING_APPROVAL",
+                data.get("provider_status") or "telephony_unconfigured",
+                (data.get("reviewer_note") or "").strip(),
+                ts,
+                ts,
+            ),
+        )
+        add_audit_log(
+            client_id=data["client_id"],
+            agent_name="CA360 Call Automation",
+            action="CALL_SCRIPT_QUEUED",
+            permission_check="PENDING_APPROVAL",
+            detail=f"Call script queued for {data.get('contact_name') or data['client_id']} ({data.get('purpose')})",
+            related_record_id=cid,
+            conn=c,
+        )
+        row = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (cid,)).fetchone()
+        return _row_to_call_item(row)
+
+
+def list_call_queue(
+    client_id: Optional[str] = None,
+    status: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if client_id:
+        clauses.append("client_id = ?")
+        params.append(client_id)
+    if status:
+        clauses.append("UPPER(status) = UPPER(?)")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _use_conn(conn) as c:
+        rows = c.execute(f"SELECT * FROM ai_call_queue {where} ORDER BY created_at DESC", params).fetchall()
+        return [_row_to_call_item(r) for r in rows]
+
+
+def decide_call_queue_item(
+    call_id: str,
+    decision: str,
+    reviewer: str = "Partner CA",
+    reviewer_note: str = "",
+    provider_status: str = "telephony_unconfigured",
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
+    """Approve or reject a queued call script. Approval moves to READY_FOR_DIALER (never fakes live dialing)."""
+    clean_dec = (decision or "").strip().upper()
+    if clean_dec not in ("APPROVE", "REJECT", "CANCEL"):
+        raise ValueError("Decision must be APPROVE, REJECT, or CANCEL.")
+    ts = now_str()
+    new_status = "READY_FOR_DIALER" if clean_dec == "APPROVE" else clean_dec + "ED"
+    if clean_dec == "CANCEL":
+        new_status = "CANCELLED"
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (call_id,)).fetchone()
+        if not row:
+            return None
+        c.execute(
+            """
+            UPDATE ai_call_queue
+            SET status = ?, approved_by = ?, approved_at = ?, reviewer_note = ?, provider_status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_status, reviewer, ts, reviewer_note.strip(), provider_status, ts, call_id),
+        )
+        add_audit_log(
+            client_id=row["client_id"],
+            agent_name=reviewer,
+            action=f"CALL_SCRIPT_{new_status}",
+            permission_check="HUMAN_APPROVED" if clean_dec == "APPROVE" else new_status,
+            detail=f"Call {call_id} marked {new_status} ({provider_status})",
+            related_record_id=call_id,
+            conn=c,
+        )
+        updated = c.execute("SELECT * FROM ai_call_queue WHERE id = ?", (call_id,)).fetchone()
+        return _row_to_call_item(updated)
+
+
+def record_ai_feedback(
+    client_id: str,
+    question: str,
+    answer: str,
+    rating: str,
+    correction: str = "",
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """Store thumbs-up / thumbs-down feedback & optional CA correction for continuous AI training."""
+    clean_rating = "up" if (rating or "").strip().lower() == "up" else "down"
+    fid = f"FB-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_feedback (id, client_id, question, answer, rating, correction, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (fid, client_id or "global", question.strip(), answer.strip(), clean_rating, correction.strip(), ts),
+        )
+        return {
+            "id": fid,
+            "client_id": client_id or "global",
+            "rating": clean_rating,
+            "correction": correction.strip(),
+            "created_at": ts,
+        }
+
+
+def list_ai_feedback(client_id: Optional[str] = None, limit: int = 30, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        if client_id:
+            rows = c.execute("SELECT * FROM ai_feedback WHERE client_id = ? ORDER BY created_at DESC LIMIT ?", (client_id, limit)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM ai_feedback ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+# --- Email Automation Queue, Client Communication Consent & Workflow Automation ---
+
+
+def _row_to_email_item(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        ev_ids = json.loads(row["evidence_ids_json"] or "[]")
+    except Exception:
+        ev_ids = []
+    return {
+        "id": row["id"],
+        "client_id": row["client_id"],
+        "period": row["period"],
+        "direction": row["direction"],
+        "to_email": row["to_email"],
+        "from_email": row["from_email"],
+        "subject": row["subject"],
+        "body": row["body"],
+        "summary": row["summary"],
+        "purpose": row["purpose"],
+        "evidence_ids": ev_ids if isinstance(ev_ids, list) else [],
+        "status": row["status"],
+        "provider_status": row["provider_status"],
+        "approved_by": row["approved_by"],
+        "approved_at": row["approved_at"],
+        "reviewer_note": row["reviewer_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_email_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Persist an outbound email draft (PENDING_APPROVAL) or logged inbound email (RECEIVED)."""
+    eid = data.get("id") or f"EML-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    direction = (data.get("direction") or "OUTBOUND").upper()
+    default_status = "RECEIVED" if direction == "INBOUND" else "PENDING_APPROVAL"
+    status = (data.get("status") or default_status).upper()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_email_queue (
+                id, client_id, period, direction, to_email, from_email, subject, body,
+                summary, purpose, evidence_ids_json, status, provider_status,
+                approved_by, approved_at, reviewer_note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+            """,
+            (
+                eid,
+                data["client_id"],
+                data.get("period") or "",
+                direction,
+                (data.get("to_email") or "").strip(),
+                (data.get("from_email") or "").strip(),
+                (data.get("subject") or "").strip(),
+                data.get("body") or "",
+                data.get("summary") or "",
+                (data.get("purpose") or "DOC_REMINDER").strip(),
+                json.dumps(data.get("evidence_ids") or []),
+                status,
+                data.get("provider_status") or "email_unconfigured",
+                (data.get("reviewer_note") or "").strip(),
+                ts,
+                ts,
+            ),
+        )
+        add_audit_log(
+            client_id=data["client_id"],
+            agent_name="CA360 Email Automation",
+            action=f"EMAIL_{status}",
+            permission_check=status,
+            detail=f"{direction}: {data.get('subject') or ''}",
+            related_record_id=eid,
+            conn=c,
+        )
+        row = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (eid,)).fetchone()
+        return _row_to_email_item(row)
+
+
+def list_email_queue(
+    client_id: Optional[str] = None,
+    direction: Optional[str] = None,
+    status: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if client_id:
+        clauses.append("client_id = ?")
+        params.append(client_id)
+    if direction:
+        clauses.append("UPPER(direction) = UPPER(?)")
+        params.append(direction)
+    if status:
+        clauses.append("UPPER(status) = UPPER(?)")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _use_conn(conn) as c:
+        rows = c.execute(f"SELECT * FROM ai_email_queue {where} ORDER BY created_at DESC", params).fetchall()
+        return [_row_to_email_item(r) for r in rows]
+
+
+def decide_email_item(
+    email_id: str,
+    decision: str,
+    reviewer: str = "Partner CA",
+    reviewer_note: str = "",
+    provider_status: str = "email_unconfigured",
+    sent: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
+    clean_dec = (decision or "").strip().upper()
+    if clean_dec not in ("APPROVE", "REJECT"):
+        raise ValueError("Decision must be APPROVE or REJECT.")
+    new_status = ("SENT_SMTP" if sent else "APPROVED_READY") if clean_dec == "APPROVE" else "REJECTED"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (email_id,)).fetchone()
+        if not row:
+            return None
+        c.execute(
+            """
+            UPDATE ai_email_queue
+            SET status = ?, approved_by = ?, approved_at = ?, reviewer_note = ?, provider_status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_status, reviewer, ts, reviewer_note.strip(), provider_status, ts, email_id),
+        )
+        add_audit_log(
+            client_id=row["client_id"],
+            agent_name=reviewer,
+            action=f"EMAIL_{new_status}",
+            permission_check="HUMAN_APPROVED" if clean_dec == "APPROVE" else "REJECTED",
+            detail=f"Email {email_id} marked {new_status} ({provider_status})",
+            related_record_id=email_id,
+            conn=c,
+        )
+        updated = c.execute("SELECT * FROM ai_email_queue WHERE id = ?", (email_id,)).fetchone()
+        return _row_to_email_item(updated)
+
+
+def get_client_comm_prefs(client_id: str, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM client_comm_prefs WHERE client_id = ?", (client_id,)).fetchone()
+        if row:
+            return {
+                "client_id": row["client_id"],
+                "email_consent": bool(row["email_consent"]),
+                "call_consent": bool(row["call_consent"]),
+                "whatsapp_consent": bool(row["whatsapp_consent"]),
+                "preferred_language": row["preferred_language"],
+                "preferred_channel": row["preferred_channel"],
+                "contact_phone": row["contact_phone"],
+                "updated_at": row["updated_at"],
+            }
+        return {
+            "client_id": client_id,
+            "email_consent": True,
+            "call_consent": True,
+            "whatsapp_consent": False,
+            "preferred_language": "en",
+            "preferred_channel": "email",
+            "contact_phone": "",
+            "updated_at": "",
+        }
+
+
+def upsert_client_comm_prefs(client_id: str, data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    current = get_client_comm_prefs(client_id, conn=conn)
+    ts = now_str()
+    merged = {
+        "email_consent": bool(data.get("email_consent", current["email_consent"])),
+        "call_consent": bool(data.get("call_consent", current["call_consent"])),
+        "whatsapp_consent": bool(data.get("whatsapp_consent", current["whatsapp_consent"])),
+        "preferred_language": (data.get("preferred_language") or current["preferred_language"] or "en").strip().lower(),
+        "preferred_channel": (data.get("preferred_channel") or current["preferred_channel"] or "email").strip().lower(),
+        "contact_phone": (data.get("contact_phone") if data.get("contact_phone") is not None else current["contact_phone"]).strip(),
+    }
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT OR REPLACE INTO client_comm_prefs (
+                client_id, email_consent, call_consent, whatsapp_consent,
+                preferred_language, preferred_channel, contact_phone, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                client_id,
+                1 if merged["email_consent"] else 0,
+                1 if merged["call_consent"] else 0,
+                1 if merged["whatsapp_consent"] else 0,
+                merged["preferred_language"],
+                merged["preferred_channel"],
+                merged["contact_phone"],
+                ts,
+            ),
+        )
+    return {"client_id": client_id, **merged, "updated_at": ts}
+
+
+def ensure_default_ai_workflows(conn: Optional[sqlite3.Connection] = None) -> None:
+    defaults = [
+        (
+            "wf-new-client",
+            "WORKFLOW_A_NEW_CLIENT",
+            "Workflow A — New Client Onboarding",
+            "Prepares welcome email draft and onboarding call script for Partner CA approval.",
+            "CLIENT_CREATED",
+            ["draft_welcome_email", "queue_onboarding_call"],
+        ),
+        (
+            "wf-doc-followup",
+            "WORKFLOW_B_DOC_FOLLOWUP",
+            "Workflow B — Missing Document Follow-Up",
+            "Checks missing checklist documents, honors client consent, and queues reminder email draft.",
+            "DOCUMENT_MISSING",
+            ["check_consent", "draft_doc_reminder_email"],
+        ),
+        (
+            "wf-payment-followup",
+            "WORKFLOW_C_PAYMENT_FOLLOWUP",
+            "Workflow C — Invoice & GST Exception Follow-Up",
+            "Identifies open GST reconciliation discrepancies and queues email + bilingual call script drafts.",
+            "EXCEPTION_DETECTED",
+            ["check_consent", "draft_exception_email", "queue_followup_call"],
+        ),
+        (
+            "wf-client-enquiry",
+            "WORKFLOW_D_CLIENT_ENQUIRY",
+            "Workflow D — Client Enquiry Routing",
+            "Matches client context, summarizes enquiry, and logs escalation for Partner CA review.",
+            "INBOUND_ENQUIRY",
+            ["summarize_enquiry", "flag_ca_review"],
+        ),
+        (
+            "wf-accounting-review",
+            "WORKFLOW_E_ACCOUNTING_REVIEW",
+            "Workflow E — Accounting Review Escalation",
+            "Flags incomplete client records and creates an idempotent accountant review task.",
+            "INCOMPLETE_RECORDS",
+            ["flag_accountant_task"],
+        ),
+    ]
+    ts = now_str()
+    with _use_conn(conn) as c:
+        for wid, code, name, desc, trigger, actions in defaults:
+            c.execute(
+                """
+                INSERT OR IGNORE INTO ai_workflows (
+                    id, code, name, description, trigger_event, actions_json, enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (wid, code, name, desc, trigger, json.dumps(actions), ts, ts),
+            )
+
+
+def list_ai_workflows(conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    ensure_default_ai_workflows(conn=conn)
+    with _use_conn(conn) as c:
+        rows = c.execute("SELECT * FROM ai_workflows ORDER BY code ASC").fetchall()
+        out = []
+        for r in rows:
+            try:
+                actions = json.loads(r["actions_json"] or "[]")
+            except Exception:
+                actions = []
+            out.append(
+                {
+                    "id": r["id"],
+                    "code": r["code"],
+                    "name": r["name"],
+                    "description": r["description"],
+                    "trigger_event": r["trigger_event"],
+                    "actions": actions,
+                    "enabled": bool(r["enabled"]),
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+            )
+        return out
+
+
+def set_ai_workflow_enabled(workflow_id: str, enabled: bool, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    ensure_default_ai_workflows(conn=conn)
+    ts = now_str()
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM ai_workflows WHERE id = ? OR code = ?", (workflow_id, workflow_id)).fetchone()
+        if not row:
+            return None
+        c.execute("UPDATE ai_workflows SET enabled = ?, updated_at = ? WHERE id = ?", (1 if enabled else 0, ts, row["id"]))
+        return next((w for w in list_ai_workflows(conn=c) if w["id"] == row["id"]), None)
+
+
+def record_workflow_run(
+    workflow_id: str,
+    client_id: str,
+    period: str,
+    status: str,
+    summary: str,
+    actions_taken: List[Dict[str, Any]],
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    rid = f"WFR-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO ai_workflow_runs (
+                id, workflow_id, client_id, period, status, summary, actions_taken_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (rid, workflow_id, client_id, period, status, summary, json.dumps(actions_taken), ts),
+        )
+        add_audit_log(
+            client_id=client_id,
+            agent_name="CA360 Workflow Engine",
+            action=f"WORKFLOW_{status}",
+            permission_check=status,
+            detail=f"{workflow_id}: {summary}",
+            related_record_id=rid,
+            conn=c,
+        )
+        return {
+            "id": rid,
+            "workflow_id": workflow_id,
+            "client_id": client_id,
+            "period": period,
+            "status": status,
+            "summary": summary,
+            "actions_taken": actions_taken,
+            "created_at": ts,
+        }
+
+
+def list_workflow_runs(
+    client_id: Optional[str] = None,
+    limit: int = 30,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        if client_id:
+            rows = c.execute("SELECT * FROM ai_workflow_runs WHERE client_id = ? ORDER BY created_at DESC LIMIT ?", (client_id, limit)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM ai_workflow_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                taken = json.loads(r["actions_taken_json"] or "[]")
+            except Exception:
+                taken = []
+            out.append(
+                {
+                    "id": r["id"],
+                    "workflow_id": r["workflow_id"],
+                    "client_id": r["client_id"],
+                    "period": r["period"],
+                    "status": r["status"],
+                    "summary": r["summary"],
+                    "actions_taken": taken,
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Real Contacts, Permissions & WhatsApp Business Calling Persistence
+# (Zero seeded or fake contacts — stores only authorized real records.)
+# ---------------------------------------------------------------------------
+
+def get_contact_permissions(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        rows = c.execute("SELECT * FROM contact_permissions").fetchall()
+        return {
+            r["source"]: {
+                "source": r["source"],
+                "granted": bool(r["granted"]),
+                "scope": r["scope"] or "",
+                "last_synced_at": r["last_synced_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        }
+
+
+def set_contact_permission(
+    source: str,
+    granted: bool,
+    scope: str = "",
+    last_synced_at: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    ts = now_str()
+    with _use_conn(conn) as c:
+        existing = c.execute("SELECT * FROM contact_permissions WHERE source = ?", (source,)).fetchone()
+        synced_val = last_synced_at if last_synced_at is not None else (existing["last_synced_at"] if existing else None)
+        if existing:
+            c.execute(
+                """
+                UPDATE contact_permissions
+                SET granted = ?, scope = ?, last_synced_at = ?, updated_at = ?
+                WHERE source = ?
+                """,
+                (1 if granted else 0, scope or existing["scope"], synced_val, ts, source),
+            )
+        else:
+            c.execute(
+                """
+                INSERT INTO contact_permissions (source, granted, scope, last_synced_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (source, 1 if granted else 0, scope, synced_val, ts),
+            )
+        # Keep stored contact permission flags aligned with explicit user consent.
+        c.execute(
+            "UPDATE real_contacts SET permission_granted = ?, updated_at = ? WHERE source = ?",
+            (1 if granted else 0, ts, source),
+        )
+        return {
+            "source": source,
+            "granted": bool(granted),
+            "scope": scope or (existing["scope"] if existing else ""),
+            "last_synced_at": synced_val,
+            "updated_at": ts,
+        }
+
+
+def upsert_real_contact(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    ts = now_str()
+    source = str(data.get("source") or "").strip()
+    ext_id = str(data.get("external_id") or "").strip()
+    phone_e164 = str(data.get("phone_e164") or "").strip()
+    display_name = str(data.get("display_name") or "").strip()
+    if not source or not display_name:
+        raise ValueError("source and display_name are required for a contact record.")
+
+    with _use_conn(conn) as c:
+        row = None
+        if ext_id:
+            row = c.execute(
+                "SELECT * FROM real_contacts WHERE source = ? AND external_id = ?",
+                (source, ext_id),
+            ).fetchone()
+        if not row and phone_e164:
+            row = c.execute(
+                "SELECT * FROM real_contacts WHERE source = ? AND phone_e164 = ? AND display_name = ?",
+                (source, phone_e164, display_name),
+            ).fetchone()
+
+        if row:
+            cid = row["id"]
+            c.execute(
+                """
+                UPDATE real_contacts
+                SET display_name = ?, phone_raw = ?, phone_e164 = ?, phone_valid = ?,
+                    whatsapp_id = ?, whatsapp_verified = ?, email = ?, organization = ?,
+                    notes = ?, permission_granted = ?, synced_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    display_name,
+                    str(data.get("phone_raw") or row["phone_raw"]),
+                    phone_e164,
+                    1 if data.get("phone_valid") else 0,
+                    str(data.get("whatsapp_id") if data.get("whatsapp_id") is not None else row["whatsapp_id"]),
+                    1 if data.get("whatsapp_verified", bool(row["whatsapp_verified"])) else 0,
+                    str(data.get("email") if data.get("email") is not None else row["email"]),
+                    str(data.get("organization") if data.get("organization") is not None else row["organization"]),
+                    str(data.get("notes") if data.get("notes") is not None else row["notes"]),
+                    1 if data.get("permission_granted", True) else 0,
+                    ts,
+                    ts,
+                    cid,
+                ),
+            )
+            created_at = row["created_at"]
+        else:
+            cid = data.get("id") or f"CNT-{uuid.uuid4().hex[:8].upper()}"
+            created_at = ts
+            c.execute(
+                """
+                INSERT INTO real_contacts (
+                    id, source, external_id, display_name, phone_raw, phone_e164, phone_valid,
+                    whatsapp_id, whatsapp_verified, email, organization, notes,
+                    permission_granted, synced_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    source,
+                    ext_id,
+                    display_name,
+                    str(data.get("phone_raw") or ""),
+                    phone_e164,
+                    1 if data.get("phone_valid") else 0,
+                    str(data.get("whatsapp_id") or ""),
+                    1 if data.get("whatsapp_verified") else 0,
+                    str(data.get("email") or ""),
+                    str(data.get("organization") or ""),
+                    str(data.get("notes") or ""),
+                    1 if data.get("permission_granted", True) else 0,
+                    ts,
+                    created_at,
+                    ts,
+                ),
+            )
+        saved = c.execute("SELECT * FROM real_contacts WHERE id = ?", (cid,)).fetchone()
+        return _row_to_real_contact(saved)
+
+
+def _row_to_real_contact(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "source": r["source"],
+        "external_id": r["external_id"],
+        "display_name": r["display_name"],
+        "phone_raw": r["phone_raw"],
+        "phone_e164": r["phone_e164"],
+        "phone_valid": bool(r["phone_valid"]),
+        "whatsapp_id": r["whatsapp_id"],
+        "whatsapp_verified": bool(r["whatsapp_verified"]),
+        "email": r["email"],
+        "organization": r["organization"],
+        "notes": r["notes"],
+        "permission_granted": bool(r["permission_granted"]),
+        "synced_at": r["synced_at"],
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def list_real_contacts(
+    source: Optional[str] = None,
+    only_permitted: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+        if only_permitted:
+            clauses.append("permission_granted = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = c.execute(f"SELECT * FROM real_contacts {where} ORDER BY display_name ASC", tuple(params)).fetchall()
+        return [_row_to_real_contact(r) for r in rows]
+
+
+def get_real_contact(contact_id: str, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM real_contacts WHERE id = ?", (contact_id,)).fetchone()
+        return _row_to_real_contact(row) if row else None
+
+
+def delete_real_contact(contact_id: str, conn: Optional[sqlite3.Connection] = None) -> bool:
+    with _use_conn(conn) as c:
+        cur = c.execute("DELETE FROM real_contacts WHERE id = ?", (contact_id,))
+        return cur.rowcount > 0
+
+
+def get_contact_counts_by_source(conn: Optional[sqlite3.Connection] = None) -> Dict[str, int]:
+    with _use_conn(conn) as c:
+        rows = c.execute("SELECT source, COUNT(*) AS cnt FROM real_contacts GROUP BY source").fetchall()
+        return {r["source"]: int(r["cnt"]) for r in rows}
+
+
+def get_whatsapp_call_permission(phone_e164: str, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM whatsapp_call_permissions WHERE phone_e164 = ?", (phone_e164,)).fetchone()
+        if not row:
+            return {
+                "phone_e164": phone_e164,
+                "permission_state": "UNKNOWN",
+                "expires_at": None,
+                "last_request_id": "",
+                "updated_at": None,
+            }
+        state = row["permission_state"]
+        expires_at = row["expires_at"]
+        if state == "GRANTED_TEMP" and expires_at:
+            try:
+                exp_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+                if exp_dt < datetime.now(timezone.utc):
+                    state = "EXPIRED"
+            except Exception:
+                pass
+        return {
+            "phone_e164": row["phone_e164"],
+            "permission_state": state,
+            "expires_at": expires_at,
+            "last_request_id": row["last_request_id"],
+            "updated_at": row["updated_at"],
+        }
+
+
+def upsert_whatsapp_call_permission(
+    phone_e164: str,
+    permission_state: str,
+    expires_at: Optional[str] = None,
+    last_request_id: str = "",
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    ts = now_str()
+    with _use_conn(conn) as c:
+        existing = c.execute("SELECT * FROM whatsapp_call_permissions WHERE phone_e164 = ?", (phone_e164,)).fetchone()
+        if existing:
+            c.execute(
+                """
+                UPDATE whatsapp_call_permissions
+                SET permission_state = ?, expires_at = ?, last_request_id = ?, updated_at = ?
+                WHERE phone_e164 = ?
+                """,
+                (permission_state, expires_at, last_request_id or existing["last_request_id"], ts, phone_e164),
+            )
+        else:
+            c.execute(
+                """
+                INSERT INTO whatsapp_call_permissions (phone_e164, permission_state, expires_at, last_request_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (phone_e164, permission_state, expires_at, last_request_id, ts),
+            )
+        return {
+            "phone_e164": phone_e164,
+            "permission_state": permission_state,
+            "expires_at": expires_at,
+            "last_request_id": last_request_id or (existing["last_request_id"] if existing else ""),
+            "updated_at": ts,
+        }
+
+
+def _row_to_wa_session(r: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        transcript = json.loads(r["transcript_json"] or "[]")
+    except Exception:
+        transcript = []
+    return {
+        "id": r["id"],
+        "contact_id": r["contact_id"],
+        "client_id": r["client_id"],
+        "contact_name": r["contact_name"],
+        "phone_e164": r["phone_e164"],
+        "whatsapp_id": r["whatsapp_id"],
+        "contact_source": r["contact_source"],
+        "calling_platform": r["calling_platform"],
+        "purpose": r["purpose"],
+        "intro_script": r["intro_script"],
+        "permission_status": r["permission_status"],
+        "authorization_status": r["authorization_status"],
+        "authorized_by": r["authorized_by"],
+        "authorized_at": r["authorized_at"],
+        "provider_call_id": r["provider_call_id"],
+        "status": r["status"],
+        "error_code": r["error_code"],
+        "error_message": r["error_message"],
+        "transcript": transcript,
+        "summary": r["summary"],
+        "last_webhook_at": r["last_webhook_at"],
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def create_whatsapp_call_session(data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    sid = data.get("id") or f"WAC-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_str()
+    with _use_conn(conn) as c:
+        c.execute(
+            """
+            INSERT INTO whatsapp_call_sessions (
+                id, contact_id, client_id, contact_name, phone_e164, whatsapp_id,
+                contact_source, calling_platform, purpose, intro_script,
+                permission_status, authorization_status, status, transcript_json,
+                summary, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?)
+            """,
+            (
+                sid,
+                data.get("contact_id"),
+                data.get("client_id"),
+                str(data.get("contact_name") or ""),
+                str(data.get("phone_e164") or ""),
+                str(data.get("whatsapp_id") or ""),
+                str(data.get("contact_source") or ""),
+                str(data.get("calling_platform") or "whatsapp_cloud_api"),
+                str(data.get("purpose") or ""),
+                str(data.get("intro_script") or ""),
+                str(data.get("permission_status") or "UNKNOWN"),
+                str(data.get("authorization_status") or "AWAITING_AUTHORIZATION"),
+                str(data.get("status") or "AWAITING_AUTHORIZATION"),
+                ts,
+                ts,
+            ),
+        )
+        add_audit_log(
+            client_id=str(data.get("client_id") or "global"),
+            agent_name="CA360 WhatsApp Caller",
+            action="WHATSAPP_CALL_PREPARED",
+            permission_check="AWAITING_AUTHORIZATION",
+            detail=f"Prepared WhatsApp call session {sid} for {data.get('contact_name')} ({data.get('phone_e164')})",
+            related_record_id=sid,
+            conn=c,
+        )
+        row = c.execute("SELECT * FROM whatsapp_call_sessions WHERE id = ?", (sid,)).fetchone()
+        return _row_to_wa_session(row)
+
+
+def get_whatsapp_call_session(session_id: str, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM whatsapp_call_sessions WHERE id = ?", (session_id,)).fetchone()
+        return _row_to_wa_session(row) if row else None
+
+
+def get_whatsapp_call_session_by_provider_id(provider_call_id: str, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        row = c.execute("SELECT * FROM whatsapp_call_sessions WHERE provider_call_id = ?", (provider_call_id,)).fetchone()
+        return _row_to_wa_session(row) if row else None
+
+
+def list_whatsapp_call_sessions(limit: int = 50, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    with _use_conn(conn) as c:
+        rows = c.execute("SELECT * FROM whatsapp_call_sessions ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [_row_to_wa_session(r) for r in rows]
+
+
+def update_whatsapp_call_session(session_id: str, updates: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    allowed = {
+        "permission_status",
+        "authorization_status",
+        "authorized_by",
+        "authorized_at",
+        "provider_call_id",
+        "status",
+        "error_code",
+        "error_message",
+        "transcript_json",
+        "summary",
+        "last_webhook_at",
+    }
+    filtered = {k: v for k, v in updates.items() if k in allowed}
+    if not filtered:
+        return get_whatsapp_call_session(session_id, conn=conn)
+    filtered["updated_at"] = now_str()
+    set_clause = ", ".join(f"{k} = ?" for k in filtered)
+    with _use_conn(conn) as c:
+        c.execute(f"UPDATE whatsapp_call_sessions SET {set_clause} WHERE id = ?", (*filtered.values(), session_id))
+        row = c.execute("SELECT * FROM whatsapp_call_sessions WHERE id = ?", (session_id,)).fetchone()
+        return _row_to_wa_session(row) if row else None

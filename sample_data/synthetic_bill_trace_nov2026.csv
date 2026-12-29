@@ -1,0 +1,4 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs
+T-01,2026-11-06,Practice bank,INR,5000,,P-01
+T-02,2026-11-07,Practice bank,INR,6800,,P-01
+T-03,2026-11-14,Practice bank,INR,9000,,P-02

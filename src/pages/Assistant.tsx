@@ -1,7 +1,8 @@
 import {
   AlertCircle, ArrowLeft, Brain, Check, CheckCircle2, ClipboardCheck, Copy,
   ExternalLink, FileSpreadsheet, FileText, Landmark, Languages, Mic,
-  Paperclip, Plus, Scale, Send, ShieldCheck, Sparkles, Square, Trash2, Volume2, X,
+  Paperclip, PhoneCall, Plus, Scale, Send, ShieldCheck, Sparkles, Square,
+  ThumbsDown, ThumbsUp, Trash2, Volume2, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -154,6 +155,20 @@ export default function Assistant() {
   const [kKeywords, setKKeywords] = useState('');
   const [kContent, setKContent] = useState('');
   const [kFeedback, setKFeedback] = useState<{ success: boolean; message: string } | null>(null);
+
+  // Call automation queue modal state
+  const [callsOpen, setCallsOpen] = useState(false);
+  const [callsLoading, setCallsLoading] = useState(false);
+  const [callItems, setCallItems] = useState<Array<{
+    id: string; client_id: string; period: string; contact_name: string; phone_number: string;
+    purpose: string; language: string; script_en: string; script_ta: string;
+    status: string; provider_status: string;
+  }>>([]);
+  const [telephonyNote, setTelephonyNote] = useState('No live PSTN provider configured. Approved calls stay queued in READY_FOR_DIALER.');
+  const [callContact, setCallContact] = useState('');
+  const [callPhone, setCallPhone] = useState('');
+  const [callFeedback, setCallFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [ratedMsgs, setRatedMsgs] = useState<Record<string, 'up' | 'down'>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -531,6 +546,84 @@ export default function Assistant() {
     setBrainLoading(false);
   };
 
+  const loadCallQueue = useCallback(async () => {
+    setCallsLoading(true);
+    try {
+      const res = await apiCall<{
+        calls: typeof callItems;
+        telephony?: { configured: boolean; status: string; note?: string };
+      }>(`/api/assistant/calls?client_id=${encodeURIComponent(s.selectedClientId)}`);
+      if (res) {
+        setCallItems(res.calls ?? []);
+        if (res.telephony?.note) setTelephonyNote(res.telephony.note);
+        else if (res.telephony?.configured) setTelephonyNote(`Telephony provider connected: ${res.telephony.status}`);
+      }
+    } catch (err) {
+      setCallFeedback({ success: false, message: (err as Error).message });
+    }
+    setCallsLoading(false);
+  }, [s.selectedClientId]);
+
+  const handleQueueCall = async () => {
+    setCallsLoading(true);
+    setCallFeedback(null);
+    try {
+      const res = await apiCall<{ call: (typeof callItems)[number] }>('/api/assistant/calls/queue', {
+        method: 'POST',
+        body: JSON.stringify({
+          client_id: s.selectedClientId,
+          period: toBackendPeriod('November', s.financialYear),
+          contact_name: callContact.trim() || `${client?.name ?? 'Client'} Accounts Team`,
+          phone_number: callPhone.trim(),
+          purpose: 'GST_DISCREPANCY_FOLLOWUP',
+          language: chatLang,
+        }),
+      });
+      if (res?.call) {
+        setCallItems(prev => [res.call, ...prev]);
+        setCallContact('');
+        setCallPhone('');
+        setCallFeedback({ success: true, message: `Queued bilingual script ${res.call.id} (PENDING_APPROVAL).` });
+      }
+    } catch (err) {
+      setCallFeedback({ success: false, message: (err as Error).message });
+    }
+    setCallsLoading(false);
+  };
+
+  const handleCallDecision = async (callId: string, decision: 'APPROVE' | 'REJECT') => {
+    setCallsLoading(true);
+    try {
+      const res = await apiCall<{ call: (typeof callItems)[number] }>(
+        `/api/assistant/calls/${encodeURIComponent(callId)}/decision`,
+        { method: 'POST', body: JSON.stringify({ decision, reviewer: 'Partner CA' }) },
+      );
+      if (res?.call) {
+        setCallItems(prev => prev.map(item => (item.id === callId ? res.call : item)));
+      }
+    } catch (err) {
+      setCallFeedback({ success: false, message: (err as Error).message });
+    }
+    setCallsLoading(false);
+  };
+
+  const handleRateMessage = async (msgId: string, question: string, answer: string, rating: 'up' | 'down') => {
+    setRatedMsgs(prev => ({ ...prev, [msgId]: rating }));
+    try {
+      await apiCall('/api/assistant/feedback', {
+        method: 'POST',
+        body: JSON.stringify({
+          client_id: s.selectedClientId,
+          question,
+          answer,
+          rating,
+        }),
+      });
+    } catch {
+      // non-blocking telemetry feedback
+    }
+  };
+
   const handleTestKey = async () => {
     setTestingStatus(true);
     setSetupFeedback(null);
@@ -619,6 +712,20 @@ export default function Assistant() {
           >
             <Brain size={12} className="text-cyan-300" />
             <span className="hidden sm:inline">Train AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCallFeedback(null);
+              setCallsOpen(true);
+              void loadCallQueue();
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 bg-white/10 text-emerald-200 hover:bg-emerald-500/20 ring-1 ring-emerald-400/30"
+            title="Call Automation Queue (Partner CA approval required)"
+          >
+            <PhoneCall size={12} className="text-emerald-300" />
+            <span className="hidden sm:inline">Call Queue</span>
           </button>
 
           <button
@@ -794,6 +901,22 @@ export default function Assistant() {
                     >
                       {copiedId === msg.id ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                       {copiedId === msg.id ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRateMessage(msg.id, displayMessages[idx - 1]?.text ?? '', msg.text, 'up')}
+                      className={`hover:text-emerald-300 ${ratedMsgs[msg.id] === 'up' ? 'text-emerald-400' : ''}`}
+                      title="Good answer (saves training feedback)"
+                    >
+                      <ThumbsUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRateMessage(msg.id, displayMessages[idx - 1]?.text ?? '', msg.text, 'down')}
+                      className={`hover:text-rose-300 ${ratedMsgs[msg.id] === 'down' ? 'text-rose-400' : ''}`}
+                      title="Needs improvement (saves training feedback)"
+                    >
+                      <ThumbsDown size={12} />
                     </button>
                     {msg.source && <span className="ml-auto text-[10px] text-slate-500">{msg.source}</span>}
                   </div>
@@ -1118,6 +1241,80 @@ export default function Assistant() {
                   >
                     <Trash2 size={14} />
                   </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Call Automation Queue Modal */}
+      <Modal
+        open={callsOpen}
+        onClose={() => setCallsOpen(false)}
+        title="CA360 Call Automation Queue"
+        width="max-w-2xl"
+      >
+        <div className="space-y-4 text-[13px] text-ink-900 dark:text-white">
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/40 px-3.5 py-2.5 text-[12px] text-amber-900 dark:text-amber-200">
+            <strong>Human-in-the-Loop Dialer Safety:</strong> {telephonyNote}
+          </div>
+
+          <div className="rounded-xl border border-ink-200 dark:border-navy-600 p-3.5 space-y-2.5">
+            <p className="font-semibold text-sm">Generate Bilingual Follow-Up Call Script ({client?.name ?? 'Active Client'})</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                className="input"
+                placeholder="Contact name (e.g. Accounts Manager)"
+                value={callContact}
+                onChange={e => setCallContact(e.target.value)}
+              />
+              <input
+                className="input"
+                placeholder="Synthetic phone (optional, e.g. +91-90000-00000)"
+                value={callPhone}
+                onChange={e => setCallPhone(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={callsLoading}
+              onClick={handleQueueCall}
+            >
+              {callsLoading ? 'Generating…' : 'Generate Script & Queue for CA Approval'}
+            </button>
+          </div>
+
+          {callFeedback && (
+            <div className={`rounded-xl px-3.5 py-2 text-[12.5px] flex items-center gap-2 ${callFeedback.success ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}`}>
+              {callFeedback.success ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+              <span>{callFeedback.message}</span>
+            </div>
+          )}
+
+          <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+            {callItems.length === 0 ? (
+              <p className="text-xs text-ink-500 py-2">No follow-up calls queued for this client yet.</p>
+            ) : (
+              callItems.map(item => (
+                <div key={item.id} className="rounded-xl border border-ink-200 dark:border-navy-600 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[13px]">{item.id} — {item.contact_name}</span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-navy-700 font-semibold">{item.status}</span>
+                  </div>
+                  <p className="text-xs text-ink-700 dark:text-ink-200">{item.script_en}</p>
+                  {item.script_ta && <p className="text-xs text-cyan-700 dark:text-cyan-300">{item.script_ta}</p>}
+                  {item.status === 'PENDING_APPROVAL' && (
+                    <div className="flex gap-2 pt-1">
+                      <button type="button" className="btn-primary text-xs h-7 px-2.5" onClick={() => void handleCallDecision(item.id, 'APPROVE')}>
+                        Approve Script
+                      </button>
+                      <button type="button" className="btn-secondary text-xs h-7 px-2.5" onClick={() => void handleCallDecision(item.id, 'REJECT')}>
+                        Reject
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))
             )}

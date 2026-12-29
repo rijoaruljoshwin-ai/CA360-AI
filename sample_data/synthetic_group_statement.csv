@@ -1,0 +1,2 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs
+BANK-77,2026-11-14,Practice bank,INR,20800,,PAY-77

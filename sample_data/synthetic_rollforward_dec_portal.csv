@@ -1,0 +1,2 @@
+invoice_no,invoice_date,supplier_gstin,supplier_name,taxable_value,tax_amount,period
+INV-003,2026-12-01,33AAACV1234F1Z2,Practice supplier 1 portal,10000,1800,Dec 2026

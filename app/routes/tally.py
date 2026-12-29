@@ -1,0 +1,260 @@
+"""Authenticated pilot only. Preview, explicitly save and reopen a Tally Day Book."""
+
+import hashlib
+import hmac
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
+
+from app.accounting.tally import MAX_BYTES, VERSION, DayBookError, analyse
+from app.database import db
+from app.routes.clients_docs import _store_upload_safely, verified_original
+from app.routes.tax_period import financial_year
+from app.security.assignments import require_client
+from app.security.scope import actor
+
+router = APIRouter(prefix="/api/tally")
+SAMPLE = (
+    Path(__file__).resolve().parents[2]
+    / "sample_data"
+    / "synthetic_daybook_nov2026.xml"
+)
+
+
+def initialize(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS tally_imports(
+        document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE RESTRICT,
+        review_id TEXT UNIQUE NOT NULL REFERENCES reviews(id) ON DELETE RESTRICT,
+        parser_version INTEGER NOT NULL)""")
+
+
+def _client(client_id, conn=None):
+    require_client(client_id)
+    client = db.get_client(client_id, conn=conn)
+    if not client or client["archived_at"] or client["status"] == "Archived":
+        raise HTTPException(404, "Client unavailable.")
+    return client
+
+
+def _parameters(request, keys):
+    query = request.query_params
+    if set(query) != set(keys) or any(
+        len(query.getlist(k)) != 1 or not query[k] for k in keys
+    ):
+        raise HTTPException(400, "Check the client and period.")
+    return [query[k] for k in keys]
+
+
+async def _payload(request):
+    if (
+        request.headers.getlist("content-type") != ["application/xml"]
+        or "content-encoding" in request.headers
+    ):
+        raise HTTPException(415, "Send an uncompressed Day Book XML file.")
+    size = int(request.headers.get("content-length", 0))
+    if size > MAX_BYTES:
+        raise HTTPException(413, "Day Book exceeds 5 MiB.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_BYTES:
+            raise HTTPException(413, "Day Book exceeds 5 MiB.")
+        data.extend(chunk)
+    if not data or len(data) != size:
+        raise HTTPException(400, "Missing or incomplete XML file.")
+    return bytes(data)
+
+
+def _preview_id(request, client, period, digest):
+    # Bind confirmation to the authenticated session, client, month and exact bytes.
+    key = request.app.state.preview_key
+    message = json.dumps(
+        [
+            request.headers["x-ca360-session"],
+            client["id"],
+            client["name"],
+            period,
+            digest,
+            VERSION,
+        ]
+    ).encode()
+    return hmac.digest(key, message, "sha256").hex()
+
+
+def _analyse(content, period, client_name):
+    try:
+        return analyse(content, period, client_name=client_name)
+    except DayBookError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/sample")
+def sample():
+    return Response(
+        SAMPLE.read_bytes(),
+        media_type="application/xml",
+        headers={
+            "Content-Disposition": 'attachment; filename="synthetic_daybook_nov2026.xml"'
+        },
+    )
+
+
+@router.post("/preview")
+async def preview(request: Request):
+    cid, period = _parameters(request, ("client_id", "period"))
+    client = await run_in_threadpool(_client, cid)
+    content = await _payload(request)
+    report = await run_in_threadpool(_analyse, content, period, client["name"])
+    digest = hashlib.sha256(content).hexdigest()
+    return {
+        **report,
+        "client_id": cid,
+        "client_name": client["name"],
+        "preview_id": _preview_id(request, client, period, digest),
+    }
+
+
+def _save(request, client_id, period, content):
+    digest = hashlib.sha256(content).hexdigest()
+    tokens = request.headers.getlist("x-ca360-preview")
+    client = _client(client_id)
+    expected = _preview_id(request, client, period, digest)
+    if len(tokens) != 1 or not hmac.compare_digest(
+        tokens[0].encode(), expected.encode()
+    ):
+        raise HTTPException(
+            409, "Preview this client's file and month again before saving."
+        )
+    report = _analyse(content, period, client["name"])
+    counts = report["counts"]
+    created = None
+    try:
+        with db.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if _client(client_id, conn)["name"] != client["name"]:
+                raise HTTPException(409, "Client changed. Preview again.")
+            existing = db.find_document_by_hash(
+                client_id, digest, period=period, conn=conn
+            )
+            if existing:
+                link = conn.execute(
+                    "SELECT review_id FROM tally_imports WHERE document_id=?",
+                    (existing["id"],),
+                ).fetchone()
+                if not link:
+                    raise HTTPException(
+                        409, "This file is already registered as a different document."
+                    )
+                verified_original(existing)
+                return {
+                    "document_id": existing["id"],
+                    "review_id": link[0],
+                    "reused": True,
+                }
+
+            doc_id = "doc-" + uuid4().hex
+            filename = f"DayBook-{period}-{digest[:10]}.xml"
+            created = Path(_store_upload_safely(client_id, doc_id, filename, content))
+            db.save_document(
+                {
+                    "id": doc_id,
+                    "client_id": client_id,
+                    "period": period,
+                    "financial_year": financial_year(period),
+                    "filename": filename,
+                    "storage_path": str(created),
+                    "file_hash": digest,
+                    "file_size_bytes": len(content),
+                    "doc_type": "tally_daybook",
+                    "document_category": "TALLY_DAYBOOK",
+                    "status": "Exceptions Flagged" if counts["review"] else "Parsed",
+                    "extracted": {"counts": counts, "version": VERSION},
+                    "flags": [],
+                },
+                conn=conn,
+            )
+            summary = (
+                f"{len(report['rows'])} vouchers · {counts['included']} included · "
+                f"{counts['review']} for review · {counts['excluded']} excluded"
+            )
+            review = db.create_review(
+                {
+                    "id": "rev-" + uuid4().hex,
+                    "client_id": client_id,
+                    "period": period,
+                    "category": "Tally Day Book",
+                    "updated_by": actor(),
+                    "evidence": f"{summary}\nSource {doc_id} · Parser v{VERSION}",
+                    "proposed_action": "Review Day Book classifications and exceptions",
+                    "draft_content": "Confirm the client, voucher types and posting evidence. Resolve flagged "
+                    "items before relying on class totals. Approval records a review only.",
+                },
+                conn=conn,
+            )
+            conn.execute(
+                "INSERT INTO review_authors(review_id,username) VALUES(?,?)",
+                (review["id"], actor()),
+            )
+            conn.execute(
+                "INSERT INTO tally_imports(document_id,review_id,parser_version) VALUES(?,?,?)",
+                (doc_id, review["id"], VERSION),
+            )
+            db.add_audit_log(
+                client_id,
+                actor(),
+                "Imported Tally Day Book for review",
+                "QUEUED_FOR_CA_REVIEW",
+                summary,
+                related_record_id=review["id"],
+                conn=conn,
+            )
+        return {"document_id": doc_id, "review_id": review["id"], "reused": False}
+    except Exception:
+        # The database transaction has rolled back. Only clean up our new file.
+        if created is not None:
+            created.unlink(missing_ok=True)
+        raise
+
+
+@router.post("/import")
+async def submit(request: Request):
+    client_id, period = _parameters(request, ("client_id", "period"))
+    require_client(client_id)
+    return await run_in_threadpool(
+        _save, request, client_id, period, await _payload(request)
+    )
+
+
+def read_linked_document(document_id, client_id, conn):
+    """Recheck assignment, client, provenance and integrity before use."""
+    client = _client(client_id, conn)
+    doc = db.get_document(document_id, conn=conn)
+    if not doc or doc["client_id"] != client_id or doc["doc_type"] != "tally_daybook":
+        raise HTTPException(404, "Day Book unavailable.")
+    link = conn.execute(
+        """SELECT t.parser_version, t.review_id FROM tally_imports t
+        JOIN reviews r ON r.id=t.review_id
+        WHERE t.document_id=? AND r.client_id=? AND r.period=?""",
+        (document_id, client_id, doc["period"]),
+    ).fetchone()
+    if not link:
+        raise HTTPException(404, "Day Book unavailable.")
+    if link["parser_version"] != VERSION:
+        raise HTTPException(409, "This saved import needs its original parser version.")
+    report = _analyse(verified_original(doc), doc["period"], client["name"])
+    return {
+        **report,
+        "client_id": client_id,
+        "client_name": client["name"],
+        "document_id": document_id,
+        "review_id": link["review_id"],
+    }
+
+
+@router.get("/documents/{doc_id}")
+def inspect(request: Request, doc_id: str):
+    (client_id,) = _parameters(request, ("client_id",))
+    with db.transaction() as conn:
+        return read_linked_document(doc_id, client_id, conn)

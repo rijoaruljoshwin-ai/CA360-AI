@@ -1,0 +1,8 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs
+DEMO-001,2026-11-03,Practice bank,INR,11800.00,,PV-15
+DEMO-002,2026-11-04,Practice bank,INR,,10000.00,RV-19
+DEMO-003,2026-11-05,Practice bank,INR,,7700.00,RV-19
+DEMO-004,2026-11-06,Practice bank,INR,2000.00,,C-01
+DEMO-005,2026-11-08,Practice bank,INR,35.40,,
+DEMO-006,2026-11-10,Practice bank,INR,125.00,,
+DEMO-006,2026-11-10,Practice bank,INR,125.00,,

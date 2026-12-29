@@ -1,0 +1,6 @@
+Invoice ID,Supplier,Supplier ID,Taxable Value,Period,Client ID
+AC-880,Pilot Components,SYN01,"12,000.25",2026-11,c1
+AC-881,Pilot Components,SYN01,0,2026-11,c1
+AC-882,Sample Metals,SYN02,4000,2026-11,c1
+AC-883,"Paper, Demo",SYN03,125.50,2026-11,c1
+AC-883,"Paper, Demo",SYN03,125.50,2026-11,c1

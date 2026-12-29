@@ -310,3 +310,178 @@ class JarvisKnowledgeORM(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False, default="Partner CA")
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AICallQueueORM(Base):
+    __tablename__ = "ai_call_queue"
+    __table_args__ = (Index("ix_ai_call_queue_client_status", "client_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False)
+    contact_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    phone_number: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    purpose: Mapped[str] = mapped_column(String(128), nullable=False, default="GST_DISCREPANCY_FOLLOWUP")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    script_en: Mapped[str] = mapped_column(Text, nullable=False)
+    script_ta: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_APPROVAL")
+    provider_status: Mapped[str] = mapped_column(String(64), nullable=False, default="telephony_unconfigured")
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewer_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIFeedbackORM(Base):
+    __tablename__ = "ai_feedback"
+    __table_args__ = (Index("ix_ai_feedback_client", "client_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False, default="global")
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)  # "up" | "down"
+    correction: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIEmailQueueORM(Base):
+    __tablename__ = "ai_email_queue"
+    __table_args__ = (Index("ix_ai_email_queue_client_status", "client_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    direction: Mapped[str] = mapped_column(String(16), nullable=False, default="OUTBOUND")
+    to_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    from_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    purpose: Mapped[str] = mapped_column(String(128), nullable=False, default="DOC_REMINDER")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_APPROVAL")
+    provider_status: Mapped[str] = mapped_column(String(64), nullable=False, default="email_unconfigured")
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewer_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ClientCommPrefsORM(Base):
+    __tablename__ = "client_comm_prefs"
+
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), primary_key=True)
+    email_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    call_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    whatsapp_consent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    preferred_channel: Mapped[str] = mapped_column(String(32), nullable=False, default="email")
+    contact_phone: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIWorkflowORM(Base):
+    __tablename__ = "ai_workflows"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    trigger_event: Mapped[str] = mapped_column(String(128), nullable=False)
+    actions_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AIWorkflowRunORM(Base):
+    __tablename__ = "ai_workflow_runs"
+    __table_args__ = (Index("ix_ai_workflow_runs_wf_client", "workflow_id", "client_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), ForeignKey("ai_workflows.id", ondelete="CASCADE"), nullable=False)
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False)
+    period: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    actions_taken_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ContactPermissionORM(Base):
+    __tablename__ = "contact_permissions"
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    granted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scope: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    last_synced_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class RealContactORM(Base):
+    __tablename__ = "real_contacts"
+    __table_args__ = (
+        Index("ix_real_contacts_source_ext", "source", "external_id"),
+        Index("ix_real_contacts_phone", "phone_e164"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone_raw: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    phone_e164: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    phone_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    whatsapp_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    whatsapp_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    organization: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    permission_granted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    synced_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class WhatsAppCallPermissionORM(Base):
+    __tablename__ = "whatsapp_call_permissions"
+
+    phone_e164: Mapped[str] = mapped_column(String(32), primary_key=True)
+    permission_state: Mapped[str] = mapped_column(String(32), nullable=False, default="UNKNOWN")
+    expires_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_request_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class WhatsAppCallSessionORM(Base):
+    __tablename__ = "whatsapp_call_sessions"
+    __table_args__ = (Index("ix_wa_call_sessions_status", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    contact_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("real_contacts.id", ondelete="SET NULL"), nullable=True)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contact_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone_e164: Mapped[str] = mapped_column(String(32), nullable=False)
+    whatsapp_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    contact_source: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    calling_platform: Mapped[str] = mapped_column(String(64), nullable=False, default="whatsapp_cloud_api")
+    purpose: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    intro_script: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    permission_status: Mapped[str] = mapped_column(String(48), nullable=False, default="UNKNOWN")
+    authorization_status: Mapped[str] = mapped_column(String(32), nullable=False, default="AWAITING_AUTHORIZATION")
+    authorized_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    authorized_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider_call_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(48), nullable=False, default="AWAITING_AUTHORIZATION")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    transcript_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_webhook_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)

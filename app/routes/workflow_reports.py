@@ -7,6 +7,8 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
+from app.security.scope import actor, file_within, workspace
+from app.security.file_vault import read_file
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -15,6 +17,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import is_demo_mode
 from app.database import db
+from app.routes.bank import validate_decision as validate_bank_decision
+from app.routes.bank_periods import validate_decision as validate_period_decision
+from app.routes.tally import read_linked_document
+from app.security.assignments import require_client, require_record, restricted
 from app.documents.extractor import extract_document_data
 from app.services.reporting import (
     build_report_payload,
@@ -205,12 +211,14 @@ def get_tasks(
     priority: Optional[str] = None,
     q: Optional[str] = None,
 ):
+    require_client(client_id)
     db.ensure_initialized()
     return {"tasks": db.list_tasks(client_id=client_id, status=status, priority=priority, q=q)}
 
 
 @router.get("/api/tasks/{task_id}")
 def get_task_detail(task_id: str):
+    require_record(db.get_task,task_id)
     db.ensure_initialized()
     task = db.get_task(task_id)
     if not task:
@@ -221,6 +229,11 @@ def get_task_detail(task_id: str):
 @router.post("/tasks")
 @router.post("/api/tasks")
 def add_task(body: TaskCreateRequest):
+    require_client(body.client_id)
+    if body.related_document_id:
+        require_record(db.get_document,body.related_document_id,body.client_id)
+    if body.related_finding_id:
+        require_record(db.get_finding,body.related_finding_id,body.client_id)
     db.ensure_initialized()
     with db.transaction() as conn:
         if not db.get_client(body.client_id, conn=conn):
@@ -257,6 +270,7 @@ def add_task(body: TaskCreateRequest):
 @router.patch("/tasks/{task_id}")
 @router.patch("/api/tasks/{task_id}")
 def patch_task(task_id: str, body: TaskUpdateRequest):
+    require_record(db.get_task,task_id)
     db.ensure_initialized()
     patch_data = body.model_dump(exclude_none=True)
     if not patch_data:
@@ -300,17 +314,60 @@ def delete_task_route(task_id: str, confirm: bool = Query(True)):
 
 @router.get("/api/reviews")
 def get_reviews(client_id: Optional[str] = None, status: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
-    return {"reviews": db.list_reviews(client_id=client_id, status=status)}
+    with db.transaction() as conn:
+        reviews = db.list_reviews(client_id=client_id, status=status, conn=conn)
+        if actor():
+            authors = dict(conn.execute("SELECT review_id,username FROM review_authors"))
+            daybooks = dict(conn.execute("SELECT review_id,document_id FROM tally_imports"))
+            banks = {row[0]: row[1:] for row in conn.execute("""SELECT b.review_id,a.username,b.engine_version FROM bank_runs b
+                 JOIN tally_imports t ON t.document_id=b.daybook_id
+                 JOIN review_authors a ON a.review_id=t.review_id""")}
+            period_reviews = {row[0] for row in conn.execute("SELECT review_id FROM bank_period_reviews")}
+            for review in reviews:
+                if review["id"] in banks:
+                    review["bank_importer"], review["bank_version"] = banks[review["id"]]
+                if review["id"] in period_reviews:
+                    review["bank_period_review"] = True
+                review["submitted_by"] = authors.get(review["id"])
+                if review["id"] in daybooks:
+                    review["tally_document_id"] = daybooks[review["id"]]
+    return {"reviews": reviews}
 
 
 @router.post("/api/reviews")
 def submit_for_review(body: ReviewCreateRequest):
+    require_client(body.client_id)
     db.ensure_initialized()
     if not db.get_client(body.client_id):
         raise HTTPException(status_code=404, detail="Client not found")
     with db.transaction() as conn:
-        review = db.create_review(body.model_dump(), conn=conn)
+        data = body.model_dump()
+        submitter = actor()
+        if submitter and body.finding_id:
+            conn.execute("BEGIN IMMEDIATE")
+            finding = db.get_finding(body.finding_id,conn=conn)
+            if not finding or finding["client_id"] != body.client_id or finding["period"] != body.period:
+                raise HTTPException(status_code=404, detail="Finding unavailable for this client and period.")
+            if conn.execute("""SELECT 1 FROM reviews WHERE finding_id=?
+                    AND status NOT IN ('APPROVED','REJECTED')""",(body.finding_id,)).fetchone():
+                raise HTTPException(status_code=409,detail="This finding already has an open review. Refresh the queue.")
+            def amount(value):
+                return "Unavailable" if value is None else str(value)
+            data["evidence"] = (
+                f"{finding['invoice_id']} · {finding['explanation']}\n"
+                f"Books ₹ {amount(finding['original_value'])} · GSTR-2B ₹ {amount(finding['compared_value'])}\n"
+                f"Run {finding['reconciliation_run_id']} · Source row {finding['source_row_number']}"
+            )
+        if submitter:
+            if not body.proposed_action.strip() or not body.draft_content.strip():
+                raise HTTPException(status_code=400, detail="Enter an action and draft.")
+            data["updated_by"] = submitter
+        review = db.create_review(data, conn=conn)
+        if submitter:
+            conn.execute("INSERT INTO review_authors(review_id,username) VALUES(?,?)",
+                         (review["id"], submitter))
         db.add_audit_log(
             body.client_id,
             "Human CA Reviewer",
@@ -325,12 +382,33 @@ def submit_for_review(body: ReviewCreateRequest):
 
 @router.post("/api/reviews/{review_id}/decision")
 def decide_review(review_id: str, body: ReviewDecisionRequest):
+    require_record(db.get_review,review_id)
     db.ensure_initialized()
     with db.transaction() as conn:
+        if actor():
+            # Serialize the check and decision so two reviewers cannot both finalize.
+            conn.execute("BEGIN IMMEDIATE")
+            author = conn.execute(
+                "SELECT a.username FROM reviews r LEFT JOIN review_authors a "
+                "ON a.review_id=r.id WHERE r.id=?", (review_id,)
+            ).fetchone()
+            if author is None:
+                raise HTTPException(status_code=404, detail="Review item not found")
+            if not author["username"]:
+                raise HTTPException(status_code=409, detail="Submit a new review with verified authorship.")
+            if author["username"] == actor():
+                raise HTTPException(status_code=403, detail="A different reviewer must decide this item.")
+            validate_bank_decision(conn, review_id, body.action, body.comment, body.edited_draft)
+            validate_period_decision(conn, review_id, body.action, body.comment, body.edited_draft)
+            if body.action == "APPROVE_DRAFT":
+                link = conn.execute("""SELECT t.document_id, r.client_id FROM tally_imports t
+                    JOIN reviews r ON t.review_id=r.id WHERE r.id=?""", (review_id,)).fetchone()
+                if link:
+                    read_linked_document(link["document_id"], link["client_id"], conn)
         updated, err = db.apply_review_decision(
             review_id=review_id,
             action=body.action,
-            reviewer=body.reviewer,
+            reviewer=actor() or body.reviewer,
             comment=body.comment,
             edited_draft=body.edited_draft,
             conn=conn,
@@ -345,7 +423,7 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
             "Human CA Reviewer",
             f"Review '{review_id}' decision: {body.action} -> {updated['status']}",
             "CA_AUTHORISED",
-            f"Reviewer: {body.reviewer}",
+            f"Reviewer: {actor() or body.reviewer}",
             related_record_id=review_id,
             conn=conn,
         )
@@ -356,6 +434,7 @@ def decide_review(review_id: str, body: ReviewDecisionRequest):
 @router.get("/approvals")
 @router.get("/api/approvals")
 def get_approvals(client_id: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"approvals": db.list_approvals(client_id)}
 
@@ -372,7 +451,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
             decision=body.decision,
             edited_content=body.edited_content,
             reviewer_comment=body.reviewer_comment.strip(),
-            reviewer=body.reviewer,
+            reviewer=actor() or body.reviewer,
             conn=conn,
         )
         if not updated:
@@ -383,7 +462,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
             "Human CA Reviewer",
             f"Marked approval '{approval_id}' as {updated['status']}",
             "CA_AUTHORISED",
-            f"Reviewed by {body.reviewer}",
+            f"Reviewed by {actor() or body.reviewer}",
             related_record_id=approval_id,
             conn=conn,
         )
@@ -392,12 +471,14 @@ def decide_approval(approval_id: str, body: ApprovalDecision):
 
 @router.get("/api/reports")
 def list_reports(client_id: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return {"reports": db.list_report_records(client_id=client_id)}
 
 
 @router.post("/api/reports/generate")
 def generate_report_route(body: ReportGenerateRequest):
+    require_client(body.client_id)
     db.ensure_initialized()
     try:
         record = generate_and_store_report(
@@ -409,6 +490,8 @@ def generate_report_route(body: ReportGenerateRequest):
     except ValueError as exc:
         msg = str(exc)
         raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except OSError as exc:
+        raise HTTPException(503, "Report storage unavailable.") from exc
     return {
         "report_id": record["id"],
         "client_id": record["client_id"],
@@ -422,6 +505,7 @@ def generate_report_route(body: ReportGenerateRequest):
 
 @router.get("/api/reports/{report_id}/download")
 def download_report_route(report_id: str):
+    require_record(db.get_report_record,report_id)
     db.ensure_initialized()
     rec = db.get_report_record(report_id)
     if not rec:
@@ -434,12 +518,18 @@ def download_report_route(report_id: str):
             headers={"Content-Disposition": f'attachment; filename="{report_id}.json"'},
         )
     file_path = Path(rec["file_path"] or "")
-    if not file_path.exists():
+    if not file_within(file_path, "reports") or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Generated report file missing.")
     media = "text/csv" if fmt == "CSV" else "application/pdf"
     ext = "csv" if fmt == "CSV" else "pdf"
+    if workspace() is not None and file_path != workspace() / "reports" / f"{report_id}.{ext}":
+        raise HTTPException(404, "Generated report file missing.")
+    try:
+        content = read_file(file_path, "reports")
+    except OSError as exc:
+        raise HTTPException(503, "Stored report unavailable. Check recovery.") from exc
     return Response(
-        content=file_path.read_bytes(),
+        content=content,
         media_type=media,
         headers={"Content-Disposition": f'attachment; filename="{report_id}.{ext}"'},
     )
@@ -454,7 +544,7 @@ def _legacy_report_summary(client_id: str, period: Optional[str] = None) -> Dict
     docs = db.list_documents(client_id, period=target_period)
     approvals = db.list_approvals(client_id)
     tasks = db.list_tasks(client_id)
-    audit_logs = db.list_audit_logs(client_id, limit=15)
+    audit_logs = [] if restricted() else db.list_audit_logs(client_id, limit=15)
     latest_rec = recs[0] if recs else None
     return {
         "client": client,
@@ -480,6 +570,7 @@ def _legacy_report_summary(client_id: str, period: Optional[str] = None) -> Dict
 @router.get("/reports/{client_id}")
 @router.get("/api/reports/{client_id}")
 def get_engagement_report(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     return _legacy_report_summary(client_id, period=period)
 
@@ -487,6 +578,7 @@ def get_engagement_report(client_id: str, period: Optional[str] = None):
 @router.get("/reports/{client_id}/pdf")
 @router.get("/api/reports/{client_id}/pdf")
 def get_engagement_report_pdf(client_id: str, period: Optional[str] = None):
+    require_client(client_id)
     db.ensure_initialized()
     try:
         payload = build_report_payload(client_id, report_type="GST_RECONCILIATION", period=period)
@@ -499,6 +591,7 @@ def get_engagement_report_pdf(client_id: str, period: Optional[str] = None):
 
 @router.get("/api/activity")
 def get_activity(client_id: Optional[str] = None, limit: int = Query(50, ge=1, le=500)):
+    require_client(client_id)
     db.ensure_initialized()
     return {"activity": db.list_activity_logs(client_id=client_id, limit=limit)}
 
@@ -567,6 +660,7 @@ class FindingNote(BaseModel):
 
 @router.post("/api/findings/{finding_id}/notes")
 def save_finding_note(finding_id: str, body: FindingNote):
+    require_client(body.client_id)
     db.ensure_initialized()
     if not body.note.strip():
         raise HTTPException(422, "Enter a note.")
