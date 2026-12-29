@@ -243,6 +243,31 @@ The API keeps these vouchers in `withholding_payments` separately from the ordin
 
 Run `python -m pytest -q tests/test_withholding.py tests/test_withholding_pilot.py`, `python -m tests.pilot_browser` and `python -m tests.returns_browser`. The last check holds the document response open during refresh and verifies that new Day Book controls become usable after loading.
 
+### Supplier allocations across approved months
+
+Open **Trace invoices to bank debits → Find saved comparisons → Supplier allocations across approved months**. Select an independently approved range of two to six consecutive months and one GST comparison for every month. Each monthly comparison needs distinct register and GSTR-2B CSV originals. Months without invoice rows and opening balances are outside this initial layout.
+
+Use the eight `sample_data/synthetic_rollforward_*` files for a synthetic November–December 2026 exercise. Run GST for each month, save the corresponding Day Book and bank statement, obtain independent approvals, and submit and approve the bank range. Then compare selected supplier allocations.
+
+| Evidence | Selected amount |
+| --- | ---: |
+| November payment PART-01 | ₹1,000 |
+| December supplier debit PAY-77 | ₹19,800 |
+| December bank debit | ₹19,600 |
+| December TDS Payable credit | ₹200 |
+| Total corroborated supplier debits | ₹20,800 |
+| INV-001 allocated across both months | ₹11,800 |
+| INV-002 allocation gap | ₹440 |
+| INV-002 recorded GST difference | ₹90 |
+
+INV-003 has no declared payment. Its allocation remains unavailable. Both paid bills require review for TDS evidence. The review is based only on the selected period and explicit references, including across financial-year boundaries. It cannot establish the total payable balance, opening liabilities, actual withholding deposit or ITC eligibility.
+
+Each range reopens all encrypted originals, rechecks prior approvals and bank/book balance continuity, uses physical row positions qualified by month, and hashes the calculated evidence. Repeated voucher identifiers, returned payments, ambiguous allocations and unverifiable purchases block connected bills. Credit/debit notes and referenced journals are surfaced as adjustments for manual review. They do not reduce invoice balances without independently verified adjustment evidence. Unknown supplier or reference information is exposed for review. Unsupported cases, advances, multi-account transfers and arbitrary many-to-many bank allocations remain outside automatic attribution.
+
+The exported CSV requires the displayed fingerprint, and separates source records, invoice evidence, physical purchase rows, vouchers, statement movements, declarations and conflicts. The invoice allocation column is a per-bill aggregate. Voucher totals and bank debits must be summed independently. No voucher or payment is posted, and there is no approval action on the trace.
+
+Verification: `python -m pytest -q tests/test_supplier_rollforward.py tests/test_supplier_rollforward_pilot.py` and `python -m tests.supplier_rollforward_browser`. Two seeded runs test 80 suppliers each with 20 deliberately short December debits. Both connected payments are withheld for each affected supplier. Tests use synthetic inputs only.
+
 ### Returned payments and repeated references
 
 Open **Bank reconciliation → Practice a returned payment → Download return exercise ZIP** as staff or an administrator. Extract the seven synthetic inputs and [walkthrough](sample_data/RETURN-EXERCISE.md). This is a review exercise. It cannot post an entry, establish that an invoice is unpaid or decide a tax claim.

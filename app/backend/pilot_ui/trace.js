@@ -5,6 +5,41 @@ const traceDesk = (() => {
   const bank = $("trace-bank"), gst = $("trace-gst"), results = $("trace-results");
   const range = $("trace-range");
   let sources = [], ranges = [], revision = 0;
+  const rollPanel = $("rollforward-panel"), rollRange = $("rollforward-range");
+  const rollPairs = $("rollforward-pairs"), rollResults = $("rollforward-results");
+  let rollRevision = 0;
+  function clearRoll() { rollRevision++; rollResults.replaceChildren(); }
+  function resetRoll() {
+    clearRoll();
+    rollRange.replaceChildren();
+    rollPairs.replaceChildren();
+    rollPanel.hidden = true;
+    rollPanel.open = false;
+  }
+  function rollChoices(reviews) {
+    resetRoll();
+    const byId = new Map(reviews.map(r => [r.id,r.period]));
+    const usable = ranges.filter(r => r.monthly_ids.every(id => sources.some(s => s.period === byId.get(id))));
+    if (!usable.length) return;
+    rollPanel.hidden = false;
+    rollRange.add(new Option("Choose approved range",""));
+    for (const r of usable) rollRange.add(new Option(r.from + " – " + r.through + " · " + r.id,r.id));
+    rollRange.onchange = () => {
+      clearRoll();
+      rollPairs.replaceChildren();
+      const choice = usable.find(r => r.id === rollRange.value);
+      if (!choice) return;
+      for (const id of choice.monthly_ids) {
+        const month = byId.get(id);
+        const input = field(rollPairs,month + " GST comparison","select","roll_run");
+        input.required = true;
+        input.add(new Option("Choose source pair",""));
+        for (const s of sources.filter(s => s.period === month))
+          input.add(new Option(s.id + " · " + s.register_name + " · " + s.portal_name,s.id));
+        input.onchange = clearRoll;
+      }
+    };
+  }
 
   function clear() {
     revision++;
@@ -12,6 +47,7 @@ const traceDesk = (() => {
   }
   function reset() {
     clear();
+    resetRoll();
     sources = [];
     ranges = [];
     bank.replaceChildren();
@@ -43,6 +79,7 @@ const traceDesk = (() => {
   gst.onchange = range.onchange = clear;
   $("trace-load").onclick = () => run(async () => {
     clear();
+    resetRoll();
     form.hidden = true;
     note.textContent = "";
     bank.replaceChildren();
@@ -55,6 +92,7 @@ const traceDesk = (() => {
     if (revision !== version || client_id !== $("client").value) return "Selection changed.";
     sources = available.runs;
     ranges = available.ranges;
+    rollChoices(reviews);
     bank.add(new Option("Choose an approved review",""));
     const months = new Set(sources.map(r => r.period));
     for (const r of reviews) {
@@ -256,6 +294,76 @@ const traceDesk = (() => {
           (data.return_window?.review_id || "monthly") !== range.value) return "Selection changed.";
       show(data);
       return "Trace ready. No records changed.";
+    });
+  };
+  function rollQuery() {
+    return new URLSearchParams({client_id:$("client").value,range_id:rollRange.value,
+      run_ids:Array.from(rollPairs.querySelectorAll("select"),el=>el.value).join(",")});
+  }
+  function showRoll(data, query, version) {
+    rollResults.append(node("h3",data.from + " – " + data.through + " · " + data.ledger),
+      node("p","Supplier debit " + financialAmount(data.totals.supplier_debit) +
+        " · Bank debit " + financialAmount(data.totals.bank_debit) +
+        " · TDS credit " + financialAmount(data.totals.tds_credit)),
+      node("p",(data.counts.review || 0) + " invoices to review · " + data.unlinked.length +
+        " unallocated vouchers · " + data.adjustments.length + " adjustments · " + data.bank_exceptions + " bank exceptions"),
+      node("p","Selected evidence only. A gap is not an outstanding liability or tax conclusion.","financial-warning"));
+    const proof = node("details",null,"bank-proof");
+    proof.append(node("summary","Sources and fingerprints"),node("p",data.range_fingerprint,"meta"));
+    for (const src of data.sources) for (const kind of ["register","gstr2b","daybook","statement"])
+      proof.append(node("p",src.period + " · " + kind + " · " + src[kind].id + " · " + src[kind].sha256,"meta"));
+    rollResults.append(proof);
+    const showList = (title, records, render) => {
+      const panel = node("details",null,"bank-proof");
+      panel.append(node("summary",title + " (" + records.length + ")"));
+      panel.ontoggle = () => {
+        if (panel.open && panel.childElementCount === 1) appendRows(panel,records,render);
+      };
+      rollResults.append(panel);
+    };
+    showList("Invoice evidence",data.items,item=>{
+      const section = node("details",null,"bank-case");
+      section.append(node("summary",item.invoice + " · " + item.gstin + " · " + words(item.status)));
+      section.ontoggle = () => {
+        if (!section.open || section.childElementCount > 1) return;
+        section.append(node("p","Supplier allocations " + financialAmount(item.supplier_allocated) +
+          " · Gross less allocations " + financialAmount(item.gross_less_allocated) +
+          " · GST difference " + financialAmount(item.tax_difference)));
+        for (const issue of item.issues) section.append(node("p",issue,"financial-warning"));
+        for (const kind of ["register","gstr2b","purchases","payments","conflicting_rows"])
+          appendRows(section,item[kind],r=>node("p",kind + " · " + r.period + " · row " + r.row +
+            (r.amount ? " · " + financialAmount(r.amount) : r.gross ? " · " + financialAmount(r.gross) : "")));
+      };
+      return section;
+    });
+    showList("Corroborated payment vouchers",data.payments,r=>{
+      const section = voucher(r); section.prepend(node("h4",r.period)); return section;
+    });
+    showList("Unallocated vouchers",data.unlinked,r=>{
+      const section = voucher(r); section.prepend(node("h4",r.period)); return section;
+    });
+    showList("Adjustments requiring review",data.adjustments,r=>node("p",
+      r.period + " · " + r.kind + " " + r.voucher + " · Day Book row " + r.row + " · " + r.reason));
+    const download = node("button","Download supplier evidence CSV","secondary");
+    download.onclick = () => run(async () => {
+      const params = new URLSearchParams(query);
+      params.set("fingerprint",data.fingerprint);
+      const blob = await api("invoice-trace/rollforward-report?" + params,undefined,true);
+      if (rollRevision !== version || rollQuery().toString() !== query.toString()) return "Selection changed.";
+      saveDownload(blob,"CA360-supplier-rollforward.csv");
+      return "Supplier evidence downloaded for review.";
+    });
+    rollResults.append(download);
+  }
+  $("rollforward-form").onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      clearRoll();
+      const version = rollRevision, query = rollQuery();
+      const data = await api("invoice-trace/rollforward?" + query);
+      if (version !== rollRevision || query.toString() !== rollQuery().toString()) return "Selection changed.";
+      showRoll(data,query,version);
+      return "Supplier evidence ready. No entries posted.";
     });
   };
   return {reset};

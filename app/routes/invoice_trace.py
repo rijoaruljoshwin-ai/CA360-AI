@@ -7,7 +7,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from app.accounting import invoice_trace
+from app.accounting import invoice_trace, supplier_rollforward
 from app.database import db
 from app.routes import bank, bank_periods
 from app.routes.clients_docs import verified_original
@@ -423,4 +423,130 @@ def _worksheet(evidence, digest):
                 column: row["amount"],
             }
         )
+    return out.getvalue().encode("utf-8-sig")
+
+
+@router.get("/rollforward")
+def rollforward(request: Request):
+    return _rollforward(request)
+
+
+@router.get("/rollforward-report")
+def rollforward_report(request: Request):
+    return _rollforward(request, exporting=True)
+
+
+def _rollforward(request, exporting=False):
+    keys = ["client_id", "range_id", "run_ids"] + (["fingerprint"] if exporting else [])
+    selection = dict(zip(keys, _parameters(request, keys), strict=True))
+    cid, rid = selection["client_id"], selection["range_id"]
+    ids = selection["run_ids"].split(",")
+    if (
+        not 2 <= len(ids) <= bank_periods.engine.MAX_MONTHS
+        or len(set(ids)) != len(ids)
+        or any(not 1 <= len(i) <= 96 for i in [cid, rid, *ids])
+    ):
+        raise HTTPException(400, "Choose one distinct GST comparison per selected month.")
+    with db.transaction() as conn:
+        client = _client(cid, conn)
+        window = bank_periods._read(conn, rid, cid)
+        if window["status"] != "APPROVED" or not window["continuity"]:
+            raise HTTPException(409, "Use an independently approved continuous range.")
+        if len(ids) != len(window["months"]):
+            raise HTTPException(400, "Choose one GST comparison for every month.")
+        inputs, originals = [], []
+        hashes = set()
+        for gid, month in zip(ids, window["months"], strict=True):
+            run = conn.execute(
+                "SELECT * FROM reconciliation_runs WHERE id=? AND client_id=?", (gid, cid)
+            ).fetchone()
+            if not run or run["period"] != month["period"]:
+                raise HTTPException(409, "Select GST source pairs for the approved months in order.")
+            period = month["period"]
+            register = _source(conn, cid, period, run["purchase_document_id"], "PURCHASE_REGISTER")
+            portal = _source(conn, cid, period, run["gstr2b_document_id"], "GSTR_2B")
+            # Distinct originals within and across periods. A monthly re-upload
+            # must not silently multiply invoices or portal evidence.
+            for doc in (register, portal):
+                if doc["file_hash"] in hashes:
+                    raise HTTPException(409, "Use distinct monthly register and GSTR-2B originals.")
+                hashes.add(doc["file_hash"])
+            report = bank._read(conn, month["review_id"], cid)
+            bank._require_consistent_book(report)
+            daybook = db.get_document(report["daybook_id"], conn=conn)
+            inputs.append((verified_original(register), verified_original(portal),
+                           verified_original(daybook), report))
+            originals.append({
+                "period": period, "run_id": gid, "review_id": month["review_id"],
+                "bank_fingerprint": report["fingerprint"],
+                "register": {"id": register["id"], "sha256": register["file_hash"]},
+                "gstr2b": {"id": portal["id"], "sha256": portal["file_hash"]},
+                "daybook": {"id": report["daybook_id"], "sha256": report["daybook_sha256"]},
+                "statement": {"id": report["statement_id"], "sha256": report["statement_sha256"]},
+            })
+        try:
+            data = supplier_rollforward.compare(inputs, window)
+        except invoice_trace.TraceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        evidence = {**data, "client_id": cid, "client_name": client["name"], "range_id": rid,
+                    "range_fingerprint": window["fingerprint"], "sources": originals}
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if exporting and selection["fingerprint"] != digest:
+            raise HTTPException(409, "Evidence changed. Open the supplier comparison again.")
+        db.add_audit_log(cid, actor(), "Exported supplier rollforward" if exporting else "Inspected supplier rollforward",
+                         "READ_ONLY", f"Bank range {rid} · Evidence {digest}", related_record_id=rid, conn=conn)
+        if not exporting:
+            return {**evidence, "fingerprint": digest}
+        return Response(_rollforward_csv(evidence, digest), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="CA360-supplier-rollforward.csv"'})
+
+
+def _rollforward_csv(data, digest):
+    out = io.StringIO(newline="")
+    fields = ("record", "period", "source", "source_id", "sha256", "daybook_row",
+              "statement_row", "source_row", "voucher", "transaction", "gstin", "invoice", "position",
+              "source_gross_inr", "source_tax_inr", "supplier_debit_inr", "bank_signed_inr", "tds_credit_inr", "declared_inr",
+              "supplier_allocated_inr", "gross_less_allocated_inr", "tax_difference_inr", "status", "reason")
+    writer = csv.DictWriter(out, fieldnames=fields)
+    writer.writeheader()
+    writer.writerow(dict(record="comparison", sha256=digest, status="REVIEW_ONLY",
+                         reason="Selected evidence only. No opening balance, statutory conclusion or entry posted."))
+    writer.writerow(dict(record="range", source_id=bank._cell(data["range_id"]),
+                         sha256=data["range_fingerprint"], status="APPROVED"))
+    for source in data["sources"]:
+        for kind in ("register", "gstr2b", "daybook", "statement"):
+            writer.writerow(dict(record="source", period=source["period"], source=kind,
+                                 source_id=bank._cell(source[kind]["id"]), sha256=source[kind]["sha256"]))
+    for item in data["items"]:
+        writer.writerow(dict(record="invoice", gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]),
+                             supplier_allocated_inr=item["supplier_allocated"], gross_less_allocated_inr=item["gross_less_allocated"],
+                             tax_difference_inr=item["tax_difference"], status=item["status"], reason=" ".join(item["issues"])))
+        for kind in ("register", "gstr2b"):
+            for src in item[kind]:
+                writer.writerow(dict(record="invoice_source", source=kind, period=src["period"], source_row=src["row"],
+                                     gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]),
+                                     source_gross_inr=src["gross"], source_tax_inr=src["tax"]))
+        for purchase in item["purchases"]:
+            writer.writerow(dict(record="purchase", period=purchase["period"], daybook_row=purchase["row"],
+                                 voucher=bank._cell(purchase["voucher"]), gstin=bank._cell(item["gstin"]),
+                                 invoice=bank._cell(item["invoice"]), status="declared"))
+        for conflict in item["conflicting_rows"]:
+            writer.writerow(dict(record="conflict", period=conflict["period"], daybook_row=conflict["row"],
+                                 gstin=bank._cell(item["gstin"]), invoice=bank._cell(item["invoice"]), status="review"))
+    for row in data["payments"] + data["unlinked"]:
+        accepted = row["supported"] and bool(row.get("allocations"))
+        common = dict(period=row["period"], daybook_row=row["row"], voucher=bank._cell(row["voucher"]),
+                      status="selected_evidence" if accepted else "withheld")
+        writer.writerow(dict(record="voucher", **common, supplier_debit_inr=row["amount"] if accepted else None,
+                             tds_credit_inr=row.get("withholding", {}).get("tds_credit") if accepted else None,
+                             reason=row.get("problem", "")))
+        for movement in row.get("bank", []):
+            writer.writerow(dict(record="bank", **common, statement_row=movement["row"],
+                                 transaction=bank._cell(movement["id"]), bank_signed_inr=movement["amount"]))
+        for part in row.get("allocations", []):
+            writer.writerow(dict(record="allocation", **common, gstin=bank._cell(part["gstin"]),
+                                 invoice=bank._cell(part["invoice"]), position=part["position"], declared_inr=part["amount"]))
+    for row in data["adjustments"]:
+        writer.writerow(dict(record="adjustment", period=row["period"], daybook_row=row["row"],
+                             voucher=bank._cell(row["voucher"]), status="review", reason=row["reason"]))
     return out.getvalue().encode("utf-8-sig")

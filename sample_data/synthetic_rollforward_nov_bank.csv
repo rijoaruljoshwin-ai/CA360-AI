@@ -1,0 +1,2 @@
+transaction_id,date,ledger,currency,debit,credit,voucher_refs,running_balance,bank_opening,bank_closing,books_opening,books_closing
+PART-BANK,2026-11-14,Practice bank,INR,1000,,PART-01,39000,40000,39000,40000,39000

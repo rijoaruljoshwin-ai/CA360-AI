@@ -195,6 +195,16 @@
 <button>Trace selected invoices</button>
 </form>
 <div id="trace-results"></div>
+<details id="rollforward-panel" hidden>
+<summary>Supplier allocations across approved months</summary>
+<p class="meta">Compare every month in an approved bank range using one register and GSTR-2B pair per month. Results cover selected evidence only. Opening liabilities and unverified notes require separate review.</p>
+<form id="rollforward-form">
+<label>Approved bank range<select id="rollforward-range" required></select></label>
+<div id="rollforward-pairs"></div>
+<button>Compare supplier allocations</button>
+</form>
+<div id="rollforward-results" aria-live="polite"></div>
+</details>
 </details>
 <details id="source-files">
 <summary>Source documents</summary>
