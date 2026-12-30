@@ -1,5 +1,7 @@
 """Authenticated pilot only. Preview, explicitly save and reopen a Tally Day Book."""
 
+import csv
+import io
 import hashlib
 import hmac
 import json
@@ -9,7 +11,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from app.accounting import trial_balance
+from app.accounting import forensic_review, trial_balance
 from app.accounting.tally import MAX_BYTES, VERSION, DayBookError, analyse
 from app.database import db
 from app.routes.clients_docs import _store_upload_safely, verified_original
@@ -84,8 +86,11 @@ def _preview_id(request, client, period, digest):
     return hmac.digest(key, message, "sha256").hex()
 
 
-def _analyse(content, period, client_name):
+def _analyse(content, period, client_name, *, screen_for=None, document_id=None, review_id=None):
     try:
+        if screen_for is not None:
+            return forensic_review.analyse(content, period, screen_for, client_name=client_name,
+                                           document_id=document_id, review_id=review_id)
         return analyse(content, period, client_name=client_name)
     except DayBookError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -107,7 +112,7 @@ async def preview(request: Request):
     cid, period = _parameters(request, ("client_id", "period"))
     client = await run_in_threadpool(_client, cid)
     content = await _payload(request)
-    report = await run_in_threadpool(_analyse, content, period, client["name"])
+    report = await run_in_threadpool(_analyse, content, period, client["name"], screen_for=cid)
     digest = hashlib.sha256(content).hexdigest()
     return {
         **report,
@@ -129,8 +134,14 @@ def _save(request, client_id, period, content):
         raise HTTPException(
             409, "Preview this client's file and month again before saving."
         )
-    report = _analyse(content, period, client["name"])
+    report = _analyse(content, period, client["name"], screen_for=client_id)
     counts = report["counts"]
+    checks = report["forensics"]
+    flags = len(checks["findings"])
+    affected = checks["affected_count"]
+    screening = (f"Payment and journal checks v{checks['version']} · "
+                 f"{flags} {'flag' if flags == 1 else 'flags'} across "
+                 f"{affected} {'voucher' if affected == 1 else 'vouchers'}")
     created = None
     try:
         with db.transaction() as conn:
@@ -171,15 +182,18 @@ def _save(request, client_id, period, content):
                     "file_size_bytes": len(content),
                     "doc_type": "tally_daybook",
                     "document_category": "TALLY_DAYBOOK",
-                    "status": "Exceptions Flagged" if counts["review"] else "Parsed",
-                    "extracted": {"counts": counts, "version": VERSION},
-                    "flags": [],
+                    "status": "Exceptions Flagged" if counts["review"] or flags else "Parsed",
+                    "extracted": {"counts": counts, "version": VERSION,
+                                  "screening": {"version": checks["version"], "flags": flags,
+                                                "affected_count": affected}},
+                    "flags": [{"severity": "warning", "code": "DAYBOOK_SCREENING",
+                               "message": screening}] if flags else [],
                 },
                 conn=conn,
             )
             summary = (
                 f"{len(report['rows'])} vouchers · {counts['included']} included · "
-                f"{counts['review']} for review · {counts['excluded']} excluded"
+                f"Parser held {counts['review']} for review · {counts['excluded']} excluded · {screening}"
             )
             review = db.create_review(
                 {
@@ -229,7 +243,7 @@ async def submit(request: Request):
     )
 
 
-def read_linked_document(document_id, client_id, conn):
+def read_linked_document(document_id, client_id, conn, *, screen=False):
     """Recheck assignment, client, provenance and integrity before use."""
     client = _client(client_id, conn)
     doc = db.get_document(document_id, conn=conn)
@@ -245,7 +259,9 @@ def read_linked_document(document_id, client_id, conn):
         raise HTTPException(404, "Day Book unavailable.")
     if link["parser_version"] != VERSION:
         raise HTTPException(409, "This saved import needs its original parser version.")
-    report = _analyse(verified_original(doc), doc["period"], client["name"])
+    raw = verified_original(doc)
+    report = _analyse(raw, doc["period"], client["name"], screen_for=client_id if screen else None,
+                      document_id=document_id, review_id=link["review_id"])
     return {
         **report,
         "client_id": client_id,
@@ -259,7 +275,7 @@ def read_linked_document(document_id, client_id, conn):
 def inspect(request: Request, doc_id: str):
     (client_id,) = _parameters(request, ("client_id",))
     with db.transaction() as conn:
-        report = read_linked_document(doc_id, client_id, conn)
+        report = read_linked_document(doc_id, client_id, conn, screen=True)
         return {**report, "trial": trial_balance.movements(report),
                 "trial_columns": trial_balance.COLUMNS}
 
@@ -299,3 +315,65 @@ async def compare_trial(request: Request, doc_id: str):
     if len(raw) != size:
         raise HTTPException(400, "Incomplete CSV.")
     return await run_in_threadpool(_compare_trial, doc_id, cid, bytes(raw))
+
+
+def _forensic_csv(report):
+    review = report["forensics"]
+    output = io.StringIO(newline="")
+    fields = ("record", "rule", "group", "role", "voucher_row", "voucher", "date", "status",
+              "ledger_line", "allocation", "share_inr", "voucher_debit_inr", "detail", "guidance",
+              "client_id", "document_id", "period", "source_sha256", "fingerprint", "version",
+              "review_id", "parser_version", "step", "ledger_name", "side", "raw_amount", "cheque_number", "instrument_date")
+
+    def literal(text):
+        return "'" + " ".join(text.splitlines()).replace("\t", " ")
+
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    writer.writerow(dict(record="scope", client_id=literal(report["client_id"]),
+                         document_id=literal(report["document_id"]), period=report["period"],
+                         source_sha256=review["daybook_sha256"], fingerprint=review["fingerprint"],
+                         review_id=literal(report["review_id"]), parser_version=review["parser_version"],
+                         version=review["version"], detail=json.dumps(report["counts"], sort_keys=True),
+                         guidance="Review only. Groups overlap. Do not total rows or infer loss."))
+    referenced = set()
+    for index, flag in enumerate(review["findings"], 1):
+        writer.writerow(dict(record="finding", rule=flag["code"], group=index,
+                             detail=json.dumps(flag["detail"], sort_keys=True, ensure_ascii=False),
+                             guidance=flag["guidance"]))
+        for src in flag["sources"]:
+            referenced.add(src["position"])
+            row = report["rows"][src["position"]-1]
+            writer.writerow(dict(record="source", group=index, role=src["role"], voucher_row=row["position"],
+                                 voucher=literal(row["number"]), date=row["date"], status=row["status"],
+                                 ledger_line=src.get("line"), allocation=src.get("allocation"),
+                                 share_inr=src.get("amount"), voucher_debit_inr=row["debit"], step=src.get("step")))
+    # Emit raw lines once, even when a voucher appears in several groups.
+    # Held vouchers can contain malformed amounts, so preserve those as text.
+    for position in sorted(referenced):
+        row = report["rows"][position-1]
+        for index, line in enumerate(row["lines"], 1):
+            cheque = line.get("cheque") or {}
+            writer.writerow(dict(record="ledger_line", voucher_row=position, ledger_line=index,
+                                 ledger_name=literal(line["ledger"]), side=line["side"],
+                                 raw_amount=literal(line["amount"]),
+                                 cheque_number=literal(cheque["number"]) if cheque.get("number") else None,
+                                 instrument_date=cheque.get("date")))
+    for position in review["unsupported_bill_positions"]:
+        writer.writerow(dict(record="unverified_bill_link", voucher_row=position))
+    return output.getvalue()
+
+
+@router.get("/documents/{doc_id}/forensic-report")
+def export_forensics(request: Request, doc_id: str):
+    cid, expected = _parameters(request, ("client_id", "fingerprint"))
+    with db.transaction() as conn:
+        report = read_linked_document(doc_id, cid, conn, screen=True)
+        digest = report["forensics"]["fingerprint"]
+        if expected != digest:
+            raise HTTPException(409, "Reopen the Day Book to verify the selected evidence.")
+        data = _forensic_csv(report)
+        db.add_audit_log(cid, actor(), "Exported Day Book checks", "READ_ONLY",
+                         f"Evidence {digest}", related_record_id=report["review_id"], conn=conn)
+    return Response(data, media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="CA360-Day-Book-checks.csv"'})

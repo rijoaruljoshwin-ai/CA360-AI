@@ -14,11 +14,12 @@ from playwright.sync_api import expect, sync_playwright
 from app.backend.tenant_pilot import create_pilot
 from tests.pilot_browser import sign_in
 from tests.test_supplier_rollforward_pilot import seed
+from tests.test_forensic_ranges import shifted
 from tests.test_supplier_adjustments_pilot import adjusted_seed
 from tests.test_tally_pilot import PASSWORD, client
 
 
-def exercise(adjusted):
+def exercise(adjusted, excess=False):
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         root, key = Path(tmp), os.urandom(32)
         app = create_pilot(root, file_key=key)
@@ -31,7 +32,7 @@ def exercise(adjusted):
                     res = users["owner"].post("/api/security/assignments?client_id=c1",
                                                json={"username":user,"grant":True})
                     assert res.status_code == 200
-            query = adjusted_seed(users) if adjusted else seed(users)
+            query = adjusted_seed(users) if adjusted else seed(users, shifted() if excess else None)
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(create_pilot(root,port,file_key=key),
@@ -62,7 +63,17 @@ def exercise(adjusted):
                             page.locator("#rollforward-prior").select_option(query["prior_review_id"])
                         page.get_by_role("button",name="Compare supplier allocations").click()
                         result=page.locator("#rollforward-results")
-                        if adjusted:
+                        if excess:
+                            result.get_by_text("Excess allocation history (1)",exact=True).click()
+                            panel = result.locator(".bank-case").filter(has_text="First exceeded 2026-12-04")
+                            panel.locator("summary").focus()
+                            page.keyboard.press("Enter")
+                            expect(panel).to_contain_text("Running total ₹11,800.01")
+                            expect(panel).to_contain_text("New excess ₹0.01")
+                            expect(panel).to_contain_text("PART-01 · Day Book row 3")
+                            expect(panel).to_contain_text("PAY-77 · Day Book row 2")
+                            expect(panel).to_contain_text("Voucher includes withholding")
+                        elif adjusted:
                             expect(result).to_contain_text("Opening check · agrees")
                             expect(result).to_contain_text("Bank gap ₹0.00")
                             result.get_by_text("Returned payment checks (1)",exact=True).click()
@@ -94,7 +105,10 @@ def exercise(adjusted):
                             result.get_by_role("button",name="Download supplier evidence CSV").click()
                         with download.value.path().open(encoding="utf-8-sig") as stream:
                             rows=list(csv.DictReader(stream))
-                        if adjusted:
+                        if excess:
+                            assert [r["excess_increase_inr"] for r in rows if r["record"]=="excess_day"] == ["0.00","0.01"]
+                            page.locator("#rollforward-pairs select").first.select_option("")
+                        elif adjusted:
                             assert [r["scenario_uncovered_inr"] for r in rows if r["record"]=="scenario"]==["880.00"]
                             page.locator("#rollforward-prior").select_option("")
                         else:
@@ -118,3 +132,4 @@ def exercise(adjusted):
 if __name__=="__main__":
     exercise(False)
     exercise(True)
+    exercise(False, excess=True)

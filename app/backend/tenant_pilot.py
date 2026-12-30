@@ -90,6 +90,7 @@ ROUTES = {
             "/api/bank/periods/{review_id}",
             "/api/bank/periods/{review_id}/report",
             "/api/tally/documents/{doc_id}",
+            "/api/tally/documents/{doc_id}/forensic-report",
             "/api/financial/sample",
             "/api/regulations",
             "/api/regulatory/updates",

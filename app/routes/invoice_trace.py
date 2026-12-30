@@ -521,7 +521,9 @@ def _rollforward_csv(data, digest):
               "scenario_gross_inr", "note_reductions_inr", "scenario_shares_inr", "returned_inr", "scenario_uncovered_inr",
               "scenario_excess_inr", "event_amount_inr", "event_date", "review_supplier_inr",
               "review_bank_inr", "review_tds_inr", "review_returned_inr", "review_net_outflow_inr",
-              "review_statement_signed_inr", "voucher_period")
+              "review_statement_signed_inr", "voucher_period",
+              "first_excess_date", "day_allocations_inr", "cumulative_allocations_inr",
+              "excess_increase_inr", "share_inr", "voucher_has_withholding")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
     writer.writerow(dict(record="comparison", sha256=digest, status="REVIEW_ONLY",
@@ -574,6 +576,21 @@ def _rollforward_csv(data, digest):
                          excluded=controls["excluded"], uncovered_inr=controls["uncovered"],
                          excess_inr=controls["excess"], status="REVIEW_ONLY",
                          reason="Selected purchases only. Age from invoice date, not overdue days. Summaries overlap detail."))
+    for bill in controls["excess_history"]:
+        ref = dict(gstin=bank._cell(bill["gstin"]), invoice=bank._cell(bill["invoice"]))
+        writer.writerow(dict(record="excess_purchase", **ref, period=bill["purchase_period"],
+                             daybook_row=bill["purchase_row"], first_excess_date=bill["first_excess_date"],
+                             status="REVIEW_ONLY", reason="Supplier allocations only. No cash loss inferred."))
+        for event in bill["events"]:
+            day = event["date"]
+            writer.writerow(dict(record="excess_day", **ref, period=day[:7], event_date=day,
+                                 day_allocations_inr=event["subtotal"], cumulative_allocations_inr=event["cumulative"],
+                                 excess_increase_inr=event["increase"]))
+            for link in event["sources"]:
+                writer.writerow(dict(record="excess_share", **ref, period=day[:7], event_date=day,
+                                     daybook_row=link["row"], position=link["allocation"],
+                                     voucher=bank._cell(link["voucher"]), share_inr=link["amount"],
+                                     voucher_has_withholding="yes" if link["has_withholding"] else "no"))
     for m in controls["monthly"]:
         writer.writerow(dict(record="monthly_control", period=m["period"], opening_uncovered_inr=m["opening"],
                              matched_gross_inr=m["gross"], applied_inr=m["applied"], uncovered_inr=m["closing"],

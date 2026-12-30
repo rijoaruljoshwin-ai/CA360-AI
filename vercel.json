@@ -1,5 +1,5 @@
 {
-  "ignoreCommand": "subject=$(git log -1 --format=%s) || exit 0; test \"$subject\" = 'Reconstruct trial balances and reconcile classified ledger statements [local-review-81e4f18]'",
+  "ignoreCommand": "subject=$(git log -1 --format=%s) || exit 0; test \"$subject\" = 'Screen Day Book payment and journal anomalies with traceable evidence [local-review-fd71c62]'",
   "functions": {
     "api/index.py": {"includeFiles": "{app,ai-service,sample_data}/**/*", "maxDuration": 60}
   },

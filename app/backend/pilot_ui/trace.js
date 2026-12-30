@@ -391,6 +391,32 @@ const traceDesk = (() => {
         " · " + controls.included + " included · " + controls.excluded + " excluded"),
       node("p","Only register purchases corroborated by the Day Book with no conflicting links are included. " +
         "Missing payment evidence leaves gross uncovered. Age runs from the invoice date and does not indicate overdue days.","meta"));
+    if (controls.excess_history.length) {
+      showList("Excess allocation history",controls.excess_history,bill=>{
+        const section = node("details",null,"bank-case");
+        section.append(node("summary",bill.invoice + " · " + bill.gstin + " · Excess " +
+          financialAmount(bill.excess) + " · First exceeded " + bill.first_excess_date));
+        section.ontoggle = () => {
+          if (!section.open || section.childElementCount > 1) return;
+          section.append(node("p","Purchase " + bill.purchase_period + " · Day Book row " + bill.purchase_row +
+            " · Gross " + financialAmount(bill.gross)),
+            node("p","Grouped by voucher date. Same-day rows have no assumed order. " +
+              "Shares can include withholding. Check the parent vouchers for bank evidence.","meta"));
+          appendRows(section,bill.events,event=>{
+            const day = node("section");
+            day.append(node("b",event.date + " · Allocated " + financialAmount(event.subtotal) +
+              " · Running total " + financialAmount(event.cumulative)),
+              node("p","New excess " + financialAmount(event.increase),
+                event.increase === "0.00" ? "meta" : "financial-warning"));
+            appendRows(day,event.sources,link=>node("p",link.voucher + " · Day Book row " + link.row +
+              " · Bill " + link.allocation + " · Share " + financialAmount(link.amount) +
+              (link.has_withholding ? " · Voucher includes withholding" : ""),"meta"));
+            return day;
+          });
+        };
+        return section;
+      });
+    }
     showList("Monthly movements",controls.monthly,m=>node("p",
       m.period + " · Prior uncovered " + financialAmount(m.opening) + " + purchases " + financialAmount(m.gross) +
       " − applied " + financialAmount(m.applied) + " = uncovered " + financialAmount(m.closing) +

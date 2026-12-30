@@ -30,9 +30,56 @@ def sign_in(page, user, url, password=PASSWORD):
     expect(page.locator("#refresh")).to_be_enabled()
 
 
+def exercise_forensic_preview(staff, panel):
+    from tests.test_forensic_review import edge, envelope, repeated_batch
+
+    def preview(raw):
+        staff.locator("#tally-file").set_input_files({
+            "name": "synthetic.xml", "mimeType": "application/xml", "buffer": raw,
+        })
+        staff.get_by_role("button", name="Preview vouchers").click()
+        header = panel.locator("summary").filter(has_text="Payment and journal checks")
+        header.focus()
+        staff.keyboard.press("Enter")
+        expect(panel.get_by_role("button", name="Export Day Book checks")).to_have_count(0)
+
+    def discard():
+        assert staff.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        panel.get_by_role("button", name="Discard preview").click()
+        expect(panel).to_be_empty()
+
+    preview(repeated_batch())
+    panel.locator("summary").filter(has_text="INV-002 · Payment allocations").click()
+    expect(panel).to_contain_text("₹8,560.00")
+    expect(panel).to_contain_text("Bill 2 · ₹9,000.00")
+    discard()
+
+    rows = [edge(str(i), f"A{i:02d}", f"A{(i+1)%21:02d}") for i in range(21)]
+    for n in range(22):
+        rows.append(edge(f"J-{n}", "Accrual", "Expense", 9999 if n == 21 else 100))
+    preview(envelope(*reversed(rows[:21]), *rows[21:]))
+    choose = panel.locator("[name=forensic_rule]")
+    choose.select_option("journal_cycle")
+    case = panel.locator(".bank-case").filter(has_text="Circular journal")
+    case.locator("summary").first.click()
+    expect(case).to_contain_text("Step 1 · Voucher 21")
+    expect(case).to_contain_text("A00 → A01")
+    case.get_by_role("button", name="Next rows").click()
+    expect(case.get_by_role("status")).to_be_focused()
+    expect(case).to_contain_text("Step 21 · Voucher 1")
+    choose.select_option("journal_outlier")
+    expect(case).to_have_count(0)
+    case = panel.locator(".bank-case").filter(has_text="High journal amount")
+    case.locator("summary").first.click()
+    expect(case).to_contain_text("Above cutoff · Voucher 43 · Debit ₹9,999.00")
+    expect(case.locator(".bank-proof").first).to_contain_text("J-21")
+    discard()
+
+
 def exercise_daybook(staff, reviewer, other):
     staff.locator("#daybook summary").click()
     panel = staff.locator("#tally-results")
+    exercise_forensic_preview(staff, panel)
     # Paging, search reset and ordinary text rendering with no retained file.
     vouchers = "".join(
         f'<VOUCHER VCHTYPE="Journal"><DATE>20261101</DATE>'
@@ -95,6 +142,17 @@ def exercise_daybook(staff, reviewer, other):
     expect(saved).to_contain_text("Saved Day Book")
     expect(reviewer.locator("#tally-form")).to_be_hidden()
     expect(saved.locator("#tally-save")).to_have_count(0)
+    saved.get_by_text("Payment and journal checks · 1 flag", exact=True).click()
+    saved.locator("[name=forensic_rule]").select_option("repeated_payment_number")
+    saved.get_by_text("Repeated payment number · 2 source records", exact=True).click()
+    expect(saved).to_contain_text("Payment · Voucher 9")
+    expect(saved).to_contain_text("Payment · Voucher 10")
+    with reviewer.expect_download() as checks:
+        saved.get_by_role("button", name="Export Day Book checks").click()
+    with checks.value.path().open(encoding="utf-8", newline="") as stream:
+        sources = [row for row in csv.DictReader(stream) if row["record"] == "source"]
+    assert [row["voucher_row"] for row in sources] == ["9", "10"]
+    saved.get_by_text("Payment and journal checks · 1 flag", exact=True).click()
     saved.get_by_text("Trial balance ·", exact=False).first.click()
     saved.get_by_text("Ledger movements and voucher lines", exact=True).click()
     saved.get_by_text("Components · Dr", exact=False).first.click()

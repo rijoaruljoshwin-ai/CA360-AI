@@ -9,7 +9,7 @@ from app.accounting import bank, bank_periods, invoice_trace as trace, supplier_
 from app.accounting import return_controls
 from app.accounting.financial_intelligence import money
 
-VERSION = 4
+VERSION = 5
 MAX_LINKS = 24000
 
 

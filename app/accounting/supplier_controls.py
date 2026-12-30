@@ -27,6 +27,7 @@ def _payments(accepted):
         month, row = voucher["period"], voucher["row"]
         _require((month, row) not in seen_vouchers)
         seen_vouchers.add((month, row))
+        _require(voucher["date"][:7] == month)
         debit = _units(voucher["amount"])
         withheld = _units(voucher.get("withholding", {}).get("tds_credit", "0.00"))
         cash = 0
@@ -42,11 +43,43 @@ def _payments(accepted):
             key = (month, row, part["position"])
             amount = _units(part["amount"])
             _require(key not in shares and amount > 0)
-            shares[key] = (part["gstin"], part["invoice"], amount)
+            shares[key] = (part["gstin"], part["invoice"], amount, voucher["date"],
+                           voucher["voucher"], "withholding" in voucher)
             declared += amount
         _require(declared == debit)
         movements[month].update(supplier_debit=debit, bank_debit=cash, tds_credit=withheld)
     return shares, movements
+
+
+def _excess_history(item, gross, expected, increments):
+    """Recompute by voucher date. Same-day rows have no implied posting order."""
+    grouped = defaultdict(list)
+    for link in item["payments"]:
+        grouped[link["date"]].append(link)
+    running = 0
+    events = []
+    first = None
+    for day, links in sorted(grouped.items()):
+        before = max(0, running - gross)
+        subtotal = sum(_units(link["amount"]) for link in links)
+        running += subtotal
+        increase = max(0, running - gross) - before
+        if increase:
+            first = first or day
+            increments[day[:7]] += increase
+        # Physical row numbers are qualified by day[:7]. Keep bank and TDS
+        # evidence once on the parent payment even for shared batches.
+        sources = [
+            {k: link[k] for k in ("row", "allocation", "amount", "voucher", "has_withholding")}
+            for link in sorted(links, key=lambda x: (x["row"], x["allocation"]))
+        ]
+        events.append(dict(date=day, subtotal=money(subtotal), cumulative=money(running),
+                           increase=money(increase), sources=sources))
+    _require(first and running - gross == expected)
+    purchase = item["purchases"][0]
+    return dict(gstin=item["gstin"], invoice=item["invoice"], gross=money(gross),
+                purchase_period=purchase["period"], purchase_row=purchase["row"],
+                first_excess_date=first, excess=money(expected), events=events)
 
 
 def analyse(items, accepted, periods):
@@ -55,6 +88,7 @@ def analyse(items, accepted, periods):
     year, month = map(int, periods[-1].split("-"))
     cutoff = date(year, month, monthrange(year, month)[1])
     suppliers = defaultdict(Counter)
+    histories, increments = [], Counter()
     excluded = 0
     for item in items:
         supplier = item["gstin"]
@@ -75,8 +109,9 @@ def analyse(items, accepted, periods):
             period = payment["period"]
             key = (period, payment["row"], payment["allocation"])
             amount = _units(payment["amount"])
-            _require(source["period"] <= period and
-                     shares.pop(key, None) == (supplier, item["invoice"], amount))
+            identity = (supplier, item["invoice"], amount, payment["date"],
+                        payment["voucher"], payment["has_withholding"])
+            _require(source["date"] <= payment["date"] and shares.pop(key, None) == identity)
             paid[period] += amount
 
         remaining = gross
@@ -86,6 +121,8 @@ def analyse(items, accepted, periods):
             movements[period]["excess"] += paid[period] - applied
             remaining -= applied
         excess = sum(paid.values()) - gross + remaining
+        if excess:
+            histories.append(_excess_history(item, gross, excess, increments))
         age = (cutoff - date.fromisoformat(source["date"])).days
         _require(age >= 0)
         band = "age_0_30" if age <= 30 else "age_31_60" if age <= 60 else "age_61_plus"
@@ -102,6 +139,7 @@ def analyse(items, accepted, periods):
     for period in periods:
         m = movements[period]
         _require(m["supplier_debit"] == m["applied"] + m["excess"])
+        _require(increments[period] == m["excess"])
         closing = opening + m["gross"] - m["applied"]
         _require(closing >= 0)
         monthly.append(dict(period=period, opening=money(opening), closing=money(closing),
@@ -122,5 +160,5 @@ def analyse(items, accepted, periods):
         "as_of": cutoff.isoformat(), "included": included, "excluded": excluded,
         "uncovered": money(opening) if included else None,
         "excess": money(totals["excess"]) if included else None,
-        "monthly": monthly, "suppliers": rows,
+        "monthly": monthly, "suppliers": rows, "excess_history": histories,
     }

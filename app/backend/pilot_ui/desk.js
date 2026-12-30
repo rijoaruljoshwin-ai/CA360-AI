@@ -766,6 +766,109 @@ function trialPanel(data) {
   return block;
 }
 
+function forensicPanel(data) {
+  const review = data.forensics;
+  const block = node("details",null,"bank-proof");
+  block.append(node("summary","Payment and journal checks · " + review.findings.length + (review.findings.length === 1 ? " flag" : " flags")),
+    node("p",review.affected_count + " distinct vouchers flagged in this Day Book. Groups may overlap. " +
+      "Verify originals and bank entries before drawing conclusions. No entries changed.","financial-warning"));
+  const unsupported = review.unsupported_bill_positions;
+  if (unsupported.length) {
+    const more = node("details",null,"bank-proof");
+    more.append(node("summary",unsupported.length + " included purchases or payments without verified bill links"));
+    more.ontoggle = () => {
+      if (more.open && more.childElementCount === 1) {
+        financialPages(more,unsupported,pos=>node("p","Voucher " + pos + " · " + data.rows[pos-1].number),"");
+      }
+    };
+    block.append(more);
+  }
+  const amounts = {gross:"Purchase gross",allocated:"Allocated",excess:"Excess",
+    share:"Repeated share",per_voucher:"Each journal",q1:"Lower quartile",q3:"Upper quartile",cutoff:"Review cutoff"};
+  const labels = {gstin:"Supplier GSTIN",ledger:"Ledger",invoice:"Invoice",ledger_count:"Ledgers",
+    supported_purchases:"Supported purchases",peer_count:"Journals in group"};
+  const roles = {cycle:"Cycle",above_cutoff:"Above cutoff",peer:"Comparison",side_a:"Direction A",
+    side_b:"Direction B",offset:"Offset",payment:"Payment",allocation:"Allocation",
+    purchase:"Purchase",instrument:"Instrument"};
+  const render = flag => {
+    const group = node("details",null,"bank-case");
+    const context = flag.detail.invoice ? flag.detail.invoice + " · " : "";
+    const count = flag.sources.length;
+    group.append(node("summary",context + flag.title + " · " + count +
+      (count === 1 ? " source record" : " source records")));
+    group.ontoggle = () => {
+      if (!group.open || group.childElementCount > 1) return;
+      group.append(node("p",flag.guidance));
+      const totals = node("div",null,"bank-totals");
+      const notes = [];
+      for (const [key,value] of Object.entries(flag.detail)) {
+        if (Object.hasOwn(amounts,key)) {
+          const tile = node("div",amounts[key],["excess","cutoff","share","per_voucher"].includes(key) ? "check" : "");
+          tile.append(node("strong",financialAmount(value)));
+          totals.append(tile);
+        } else {
+          notes.push((labels[key] || words(key)) + " · " + value);
+        }
+      }
+      if (notes.length) group.append(node("p",notes.join("  |  "),"meta"));
+      if (totals.childElementCount) group.append(totals);
+      // Surface outliers on page one without changing exported source order.
+      const sources = flag.code === "journal_outlier"
+        ? [...flag.sources.filter(s=>s.role !== "peer"),...flag.sources.filter(s=>s.role === "peer")]
+        : flag.code === "journal_cycle"
+          ? [...flag.sources].sort((a,b)=>a.step-b.step) : flag.sources;
+      financialPages(group,sources,src=>{
+        const source = node("section");
+        const row = data.rows[src.position-1];
+        const role = src.step ? "Step " + src.step : roles[src.role] || words(src.role);
+        const label = role + " · Voucher " + src.position +
+          (src.line ? " · Line " + src.line : "") + (src.allocation ? " · Bill " + src.allocation : "") +
+          (src.amount ? " · " + financialAmount(src.amount) :
+            row.category === "Journal" ? " · Debit " + financialAmount(row.debit) : "");
+        source.append(node("b",label,src.role === "above_cutoff" ? "financial-warning" : ""));
+        if (src.step) source.append(node("p",row.lines.find(l=>l.side==="Credit").ledger + " → " +
+          row.lines.find(l=>l.side==="Debit").ledger,"meta"));
+        const record = voucherDetails(row);
+        record.className = "bank-proof";
+        source.append(record);
+        return source;
+      },"");
+    };
+    return group;
+  };
+  const list = node("section");
+  block.append(list);
+  if (!review.findings.length) {
+    list.append(node("p","No rule matched. Check held vouchers and unsupported references separately."));
+  } else {
+    const filter = field(block,"Filter payment and journal checks","select","forensic_rule");
+    filter.add(new Option("All checks",""));
+    const rules = new Map(review.findings.map(f=>[f.code,f.title]));
+    for (const [code,title] of rules) filter.add(new Option(title,code));
+    block.append(list);
+    filter.onchange = () => {
+      list.replaceChildren();
+      financialPages(list,review.findings.filter(f=>!filter.value || filter.value===f.code),render,"");
+    };
+    filter.onchange();
+  }
+  if (data.document_id) {
+    const exportButton = node("button","Export Day Book checks","secondary");
+    exportButton.onclick = () => run(async () => {
+      const revision = dayBookRevision;
+      const query = new URLSearchParams({client_id:data.client_id,fingerprint:review.fingerprint});
+      const csv = await api("tally/documents/" + encodeURIComponent(data.document_id) +
+        "/forensic-report?" + query,undefined,true);
+      if (revision !== dayBookRevision || data.client_id !== $("client").value) return "Selection changed.";
+      saveDownload(csv,"CA360-Day-Book-checks.csv");
+      return "Day Book checks exported for review.";
+    });
+    block.append(exportButton);
+  }
+  block.append(node("p","Evidence " + review.fingerprint,"meta"));
+  return block;
+}
+
 function showDayBook(data, source) {
   const panel = $("tally-results");
   panel.replaceChildren();
@@ -783,7 +886,7 @@ function showDayBook(data, source) {
     n.append(node("b",data.counts[status]),node("span",label));
     stats.append(n);
   }
-  panel.append(stats,trialPanel(data));
+  panel.append(stats,forensicPanel(data),trialPanel(data));
   if (data.totals.length) {
     const table = node("table",null,"voucher-totals");
     table.append(node("caption","Included vouchers by type"));
